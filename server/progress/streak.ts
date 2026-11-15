@@ -18,6 +18,7 @@ import { addDaysToDateString, localDateInTz } from "@shared/care/userDate";
 import { nextWaterDue } from "@shared/season/rule";
 import { userSeasonMode, userZone, type SeasonUser } from "@shared/season/forUser";
 import { postponeAfterWatering, postponeTarget } from "../journal/careEvents";
+import { POSTPONE_MAX_DAYS, POSTPONE_MIN_DAYS } from "../plants/postpone";
 
 export type StreakPlant = {
   id: string;
@@ -112,7 +113,7 @@ function buildTimeline(plant: StreakPlant, events: PlantEvents, timezone: string
   for (const e of events.postpones) {
     const on = calendarDate(e.occurred_on)!;
     const days = e.postpone_days;
-    if (typeof days !== "number" || !Number.isInteger(days) || days < 1) continue;
+    if (typeof days !== "number" || !Number.isInteger(days) || days < POSTPONE_MIN_DAYS || days > POSTPONE_MAX_DAYS) continue;
     const target = postponeTarget({ occurred_on: on, postpone_days: days });
     const at = e.created_at && RECORDED_AT.test(e.created_at) ? e.created_at : null;
     if (target) postpones.push({ occurred_on: on, created_at: at, target });

@@ -274,3 +274,11 @@ test("streak snooze: a postpone of another plant or with invalid days never snoo
   const events = [water("p", d(4)), postpone("q", d(1), 5), { plant_id: "p", type: "postpone", occurred_on: d(1), postpone_days: null }];
   assert.deepEqual(computeStreak({ plants: [p], events, user: UTC, now: NOW }), { current: 0, best: 4 });
 });
+
+test("streak snooze: postpone_days outside 1..14 never snoozes and never throws", () => {
+  const p = plant("p", { last_watered_date: d(4), water_frequency_days: 3 });
+  for (const days of [15, 100000, 1e9]) {
+    const r = computeStreak({ plants: [p], events: [water("p", d(4)), postpone("p", d(1), days)], user: UTC, now: NOW });
+    assert.deepEqual(r, { current: 0, best: 4 }, `days ${days}`);
+  }
+});

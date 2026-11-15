@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseEventsQuery, postponeTarget, recordsWatering, snoozeAfterPostponeDelete, type PostponeEntry } from "./careEvents";
+import { parseEventsQuery, postponeAfterWatering, postponeTarget, recordsWatering, snoozeAfterPostponeDelete, type PostponeEntry } from "./careEvents";
 
 // VAL-WATER-008: which snooze a plant keeps after one of its postpone entries is deleted.
 const W = "2026-11-01"; // last watering
@@ -79,4 +79,14 @@ test("events query: include=postpone opts in; anything else in include is a 400"
   assert.equal(q({ include: "photos" }).ok, false);
   assert.equal(q({ include: "postpone,water" }).ok, false);
   assert.equal(q({ include: ["postpone"] }).ok, false);
+});
+
+test("postponeAfterWatering: by date, and by recording instant on the watering day", () => {
+  const at = (occurred_on: string, created_at: string) => ({ occurred_on, created_at });
+  assert.equal(postponeAfterWatering(at("2026-10-31", "2026-11-02T09:00:00.000000Z"), W, WATER_AT), false);
+  assert.equal(postponeAfterWatering(at(W, "2026-11-01T09:00:00.000000Z"), W, null), false);
+  assert.equal(postponeAfterWatering(at(W, "2026-11-01T07:00:00.000000Z"), W, WATER_AT), false);
+  assert.equal(postponeAfterWatering(at(W, "2026-11-01T09:00:00.000000Z"), W, WATER_AT), true);
+  assert.equal(postponeAfterWatering(at("2026-11-02", "2026-11-01T07:30:00.000000Z"), W, WATER_AT), false);
+  assert.equal(postponeAfterWatering(at("2026-11-02", "2026-11-01T07:30:00.000000Z"), W, null), true);
 });

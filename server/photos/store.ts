@@ -25,7 +25,8 @@ export interface PhotoStore extends PhotoObjectStore {
 }
 
 export interface PhotoConfig {
-  accountId: string;
+  /** S3 endpoint URL: R2_ENDPOINT when set (e.g. a local MinIO), else the R2 host of R2_ACCOUNT_ID. */
+  endpoint: string;
   accessKeyId: string;
   secretAccessKey: string;
   bucket: string;
@@ -34,12 +35,13 @@ export interface PhotoConfig {
 
 export function photoConfigFromEnv(env: NodeJS.ProcessEnv = process.env): PhotoConfig | null {
   const accountId = env.R2_ACCOUNT_ID;
+  const endpoint = env.R2_ENDPOINT?.trim() || (accountId ? `https://${accountId}.eu.r2.cloudflarestorage.com` : undefined);
   const accessKeyId = env.R2_ACCESS_KEY_ID;
   const secretAccessKey = env.R2_SECRET_ACCESS_KEY;
   const bucket = env.R2_BUCKET_PHOTOS;
   const publicBaseUrl = env.PHOTO_PUBLIC_BASE_URL?.replace(/\/+$/, "");
-  if (!accountId || !accessKeyId || !secretAccessKey || !bucket || !publicBaseUrl) return null;
-  return { accountId, accessKeyId, secretAccessKey, bucket, publicBaseUrl };
+  if (!endpoint || !accessKeyId || !secretAccessKey || !bucket || !publicBaseUrl) return null;
+  return { endpoint, accessKeyId, secretAccessKey, bucket, publicBaseUrl };
 }
 
 function isNotFound(err: any): boolean {
@@ -52,7 +54,7 @@ export class R2PhotoStore implements PhotoStore {
   constructor(private readonly config: PhotoConfig) {
     this.client = new S3Client({
       region: "auto",
-      endpoint: `https://${config.accountId}.eu.r2.cloudflarestorage.com`,
+      endpoint: config.endpoint,
       credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
       forcePathStyle: true,
       requestChecksumCalculation: "WHEN_REQUIRED",

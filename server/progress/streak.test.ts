@@ -181,3 +181,96 @@ test("streak: invalid stored values never throw and never count as overdue", () 
   const r = computeStreak({ plants: [p], events: [ev("p", "note", d(2)), water("p", "garbage")], user: UTC, now: NOW });
   assert.deepEqual(r, { current: 3, best: 3 });
 });
+
+// Snooze (VAL-WATER-015): on day d a plant is overdue only after max(seasonal due, the largest occurred_on +
+// postpone_days among its postpones recorded after the reference watering and on or before d).
+function postpone(plant_id: string, occurred_on: string, postpone_days: number, created_at = `${occurred_on}T10:00:00.000000Z`): StreakEvent {
+  return { plant_id, type: "postpone", occurred_on, postpone_days, created_at };
+}
+function waterAt(plant_id: string, occurred_on: string, created_at: string): StreakEvent {
+  return { plant_id, type: "water", occurred_on, created_at };
+}
+
+test("streak snooze: due on D, postponed on D for 2 days, not watered: D+1 and D+2 clean, D+3 breaks", () => {
+  // Watered d(6) (recorded that morning), interval 3: due D = d(3). Postponed on d(3) for 2 days → until d(1).
+  const p = plant("p", { last_watered_date: d(6), water_frequency_days: 3 });
+  const events = [waterAt("p", d(6), `${d(6)}T08:00:00.000000Z`), postpone("p", d(3), 2)];
+  const at = (daysAgo: number) => new Date(`${d(daysAgo)}T09:00:00Z`);
+  // Today = D+2 = d(1): d(6)..d(1) are clean.
+  assert.deepEqual(computeStreak({ plants: [p], events, user: UTC, now: at(1) }), { current: 6, best: 6 });
+  // Today = D+3 = d(0): the snooze ended yesterday, so today breaks.
+  assert.deepEqual(computeStreak({ plants: [p], events, user: UTC, now: NOW }), { current: 0, best: 6 });
+  // Without the postpone D+1 already breaks.
+  assert.deepEqual(computeStreak({ plants: [p], events: [events[0]], user: UTC, now: at(1) }), { current: 0, best: 4 });
+});
+
+test("streak snooze: a postpone-all snooze (1 day) keeps the next day clean", () => {
+  // Watered d(4), interval 3: due d(1); postpone-all on d(1) writes days 1 → until today.
+  const p = plant("p", { last_watered_date: d(4), water_frequency_days: 3 });
+  const events = [water("p", d(4)), postpone("p", d(1), 1)];
+  assert.deepEqual(computeStreak({ plants: [p], events, user: UTC, now: NOW }), { current: 5, best: 5 });
+  assert.deepEqual(computeStreak({ plants: [p], events: [events[0]], user: UTC, now: NOW }), { current: 0, best: 4 });
+});
+
+test("streak snooze: a postpone recorded before the reference watering has no effect", () => {
+  // Watered d(10) and d(5), interval 3. A 14-day postpone on d(7) belongs to the d(10) watering only;
+  // after the d(5) watering the plant is due d(2) and overdue d(1), d(0).
+  const p = plant("p", { last_watered_date: d(5), water_frequency_days: 3 });
+  const events = [water("p", d(10)), water("p", d(5)), postpone("p", d(7), 14)];
+  assert.deepEqual(computeStreak({ plants: [p], events, user: UTC, now: NOW }), { current: 0, best: 9 });
+});
+
+test("streak snooze: a same-day postpone counts only when it was recorded after the watering", () => {
+  // Watered d(4) at 12:00, interval 3: due d(1). Postpones on d(4) itself for 5 days (→ d(-1)).
+  const p = plant("p", { last_watered_date: d(4), water_frequency_days: 3 });
+  const w = waterAt("p", d(4), `${d(4)}T12:00:00.000000Z`);
+  const before = postpone("p", d(4), 5, `${d(4)}T11:00:00.000000Z`);
+  const after = postpone("p", d(4), 5, `${d(4)}T13:00:00.000000Z`);
+  assert.deepEqual(computeStreak({ plants: [p], events: [w, before], user: UTC, now: NOW }), { current: 0, best: 4 });
+  assert.deepEqual(computeStreak({ plants: [p], events: [w, after], user: UTC, now: NOW }), { current: 5, best: 5 });
+  // A future-dated tap recorded before the watering is not after it either (same rule as the delete restore).
+  const earlyTap = postpone("p", d(3), 5, `${d(4)}T11:30:00.000000Z`);
+  assert.deepEqual(computeStreak({ plants: [p], events: [w, earlyTap], user: UTC, now: NOW }), { current: 0, best: 4 });
+});
+
+test("streak snooze: a deleted postpone has no effect (its row is gone from care_events)", () => {
+  const p = plant("p", { last_watered_date: d(4), water_frequency_days: 3 });
+  const kept = [water("p", d(4))];
+  const withPostpone = computeStreak({ plants: [p], events: [...kept, postpone("p", d(1), 1)], user: UTC, now: NOW });
+  const afterDelete = computeStreak({ plants: [p], events: kept, user: UTC, now: NOW });
+  assert.deepEqual(withPostpone, { current: 5, best: 5 });
+  assert.deepEqual(afterDelete, { current: 0, best: 4 });
+});
+
+test("streak snooze: a postpone tapped later never cleans earlier overdue days", () => {
+  // Watered d(6), interval 3: due d(3), overdue d(2), d(1); postponed on d(0) for 2 days → today clean.
+  const p = plant("p", { last_watered_date: d(6), water_frequency_days: 3 });
+  const events = [water("p", d(6)), postpone("p", d(0), 2)];
+  assert.deepEqual(computeStreak({ plants: [p], events, user: UTC, now: NOW }), { current: 1, best: 4 });
+});
+
+test("streak snooze: winter ×1.5 and a snooze together use the later date", () => {
+  // Europe/Moscow, auto: watered 2025-12-01 (dormant), base 10 → seasonal due 2025-12-16. Now 2025-12-22.
+  const moscow = { timezone: "Europe/Moscow", season_mode: "auto" };
+  const now = new Date("2025-12-22T09:00:00Z");
+  const p = plant("p", { created_at: "2025-12-01T06:00:00Z", last_watered_date: "2025-12-01", water_frequency_days: 10 });
+  const w = water("p", "2025-12-01");
+  // Snooze until 12-13 is earlier than the seasonal 12-16: the seasonal date wins, 12-17 breaks.
+  assert.deepEqual(computeStreak({ plants: [p], events: [w, postpone("p", "2025-12-10", 3)], user: moscow, now }), { current: 0, best: 16 });
+  // Snooze until 12-20 is later: 12-17..12-20 stay clean, 12-21 breaks.
+  assert.deepEqual(computeStreak({ plants: [p], events: [w, postpone("p", "2025-12-16", 4)], user: moscow, now }), { current: 0, best: 20 });
+});
+
+test("streak snooze: a postpone on the creation day of a plant with no water entry counts", () => {
+  // Added d(2) at 08:00 with last_watered_date d(2) (no water entry), interval 1; postponed at 09:00 for 3 days.
+  const p = plant("p", { created_at: `${d(2)}T08:00:00.000000Z`, last_watered_date: d(2), water_frequency_days: 1 });
+  assert.deepEqual(computeStreak({ plants: [p], events: [postpone("p", d(2), 3)], user: UTC, now: NOW }), { current: 3, best: 3 });
+  // Without the postpone (a note starts the count) the plant is overdue today.
+  assert.deepEqual(computeStreak({ plants: [p], events: [ev("p", "note", d(2))], user: UTC, now: NOW }), { current: 0, best: 2 });
+});
+
+test("streak snooze: a postpone of another plant or with invalid days never snoozes this plant", () => {
+  const p = plant("p", { last_watered_date: d(4), water_frequency_days: 3 });
+  const events = [water("p", d(4)), postpone("q", d(1), 5), { plant_id: "p", type: "postpone", occurred_on: d(1), postpone_days: null }];
+  assert.deepEqual(computeStreak({ plants: [p], events, user: UTC, now: NOW }), { current: 0, best: 4 });
+});

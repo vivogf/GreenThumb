@@ -524,7 +524,14 @@ export class DbStorage implements IStorage {
         .from(plants)
         .where(eq(plants.user_id, uid)),
       db
-        .select({ plant_id: careEvents.plant_id, type: careEvents.type, occurred_on: careEvents.occurred_on })
+        .select({
+          plant_id: careEvents.plant_id,
+          type: careEvents.type,
+          occurred_on: careEvents.occurred_on,
+          // The streak reads postpones (snooze length, and whether they came after the watering).
+          postpone_days: careEvents.postpone_days,
+          created_at: sql<string>`to_char(${careEvents.created_at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+        })
         .from(careEvents)
         .where(eq(careEvents.user_id, uid)),
       db.select({ count: sql<number>`count(*)::int` }).from(plantPhotos).where(eq(plantPhotos.user_id, uid)),

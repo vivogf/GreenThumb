@@ -125,6 +125,23 @@ export function postponeTarget(e: Pick<PostponeEntry, "occurred_on" | "postpone_
 }
 
 /**
+ * True when a postpone entry counts as recorded after the watering on `watered` (architecture §9):
+ * occurred_on is not before it and, when the watering's recording instant is known, the entry was created
+ * after it (a watering clears the snooze at the moment it is recorded); with no known instant a tap on
+ * the watering day itself is not after it. Instants are `YYYY-MM-DDTHH:MM:SS.ffffffZ` strings.
+ */
+export function postponeAfterWatering(
+  e: Pick<PostponeEntry, "occurred_on" | "created_at">,
+  watered: string,
+  wateringRecordedAt: string | null,
+): boolean {
+  const on = e.occurred_on.slice(0, 10);
+  const day = watered.slice(0, 10);
+  if (on < day) return false;
+  return wateringRecordedAt === null ? on !== day : e.created_at > wateringRecordedAt;
+}
+
+/**
  * snoozed_until after a postpone entry is deleted: undefined = leave it. Only the entry whose target is
  * the current snooze changes it, to the largest target among the remaining postpones after the last
  * watering, or null (architecture §9). "After the last watering" = occurred_on later than
@@ -140,13 +157,9 @@ export function snoozeAfterPostponeDelete(
 ): string | null | undefined {
   const target = postponeTarget(deleted);
   if (currentSnooze === null || target === null || currentSnooze.slice(0, 10) !== target) return undefined;
-  const watered = lastWatered.slice(0, 10);
   let best: string | null = null;
   for (const e of remaining) {
-    const on = e.occurred_on.slice(0, 10);
-    if (on < watered) continue;
-    // A tap on the watering day itself is "after" it only when it was recorded after the newest water entry.
-    if (newestWaterCreatedAt === null ? on === watered : e.created_at <= newestWaterCreatedAt) continue;
+    if (!postponeAfterWatering(e, lastWatered, newestWaterCreatedAt)) continue;
     const t = postponeTarget(e);
     if (t !== null && (best === null || t > best)) best = t;
   }

@@ -47,6 +47,16 @@ test("postpones on or before the watering day, or created before the newest wate
   assert.equal(snoozeAfterPostponeDelete(current, "2026-11-09", W, null, [futureTapBeforeWatering]), "2026-11-11");
 });
 
+test("a postpone tapped on the watering day but after the watering counts as after it", () => {
+  const before = p(W, 5, "2026-11-01T07:00:00.000000Z");
+  const after = p(W, 3, "2026-11-01T09:00:00.000000Z"); // 11-04
+  const current = p(W, 1, "2026-11-01T10:00:00.000000Z"); // 11-02
+  assert.equal(snoozeAfterPostponeDelete(current, "2026-11-02", W, WATER_AT, [before, after]), "2026-11-04");
+  // A backdated tap from before the watering day never counts, even if it reached the server later.
+  const backdated = p("2026-10-31", 9, "2026-11-01T11:00:00.000000Z");
+  assert.equal(snoozeAfterPostponeDelete(current, "2026-11-02", W, WATER_AT, [backdated]), null);
+});
+
 test("equal targets: deleting one of two keeps the snooze", () => {
   const a = p("2026-11-08", 2, "2026-11-08T09:00:00.000000Z");
   const b = p("2026-11-09", 1, "2026-11-09T09:00:00.000000Z");

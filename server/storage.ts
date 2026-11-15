@@ -10,7 +10,7 @@ import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
-import type { PostponeAllStore, PostponeInput, PostponeResult, PostponeStore } from "./plants/postpone";
+import type { PostponeAllPlant, PostponeAllStore, PostponeInput, PostponeResult, PostponeStore } from "./plants/postpone";
 import type { CareEventRow, DeleteEventResult, JournalStore } from "./journal/eventsRoute";
 import type { NewTimelinePhoto, TimelinePhotoRow, TimelineStore } from "./journal/photosRoute";
 import type { ProgressData, ProgressStore } from "./progress/route";
@@ -433,17 +433,29 @@ export class DbStorage implements IStorage {
     });
   }
 
-  async snoozePlantsForUser(ids: string[], userId: number, on: string, until: string): Promise<number> {
+  async snoozePlantsForUser(
+    ids: string[],
+    userId: number,
+    on: string,
+    until: string,
+    stillDue: (plant: PostponeAllPlant) => boolean,
+  ): Promise<number> {
     if (ids.length === 0) return 0;
     const uid = String(userId);
     return await db.transaction(async (tx) => {
       const locked = await tx
-        .select({ id: plants.id, snoozed_until: plants.snoozed_until })
+        .select({
+          id: plants.id,
+          snoozed_until: plants.snoozed_until,
+          last_watered_date: plants.last_watered_date,
+          water_frequency_days: plants.water_frequency_days,
+        })
         .from(plants)
         .where(and(inArray(plants.id, ids), eq(plants.user_id, uid)))
         .for("update");
-      // Re-checked under the lock: a concurrent identical call already moved these to `until`.
-      const targets = locked.filter((p) => (p.snoozed_until ?? "") < until).map((p) => p.id);
+      // Re-checked under the lock: a concurrent watering made the plant not due, or a concurrent
+      // identical call already moved it to `until`.
+      const targets = locked.filter((p) => (p.snoozed_until ?? "") < until && stillDue(p)).map((p) => p.id);
       if (targets.length === 0) return 0;
       await tx
         .update(plants)

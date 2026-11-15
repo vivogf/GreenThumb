@@ -143,8 +143,10 @@ export function snoozeAfterPostponeDelete(
   const watered = lastWatered.slice(0, 10);
   let best: string | null = null;
   for (const e of remaining) {
-    if (e.occurred_on.slice(0, 10) <= watered) continue;
-    if (newestWaterCreatedAt !== null && e.created_at <= newestWaterCreatedAt) continue;
+    const on = e.occurred_on.slice(0, 10);
+    if (on < watered) continue;
+    // A tap on the watering day itself is "after" it only when it was recorded after the newest water entry.
+    if (newestWaterCreatedAt === null ? on === watered : e.created_at <= newestWaterCreatedAt) continue;
     const t = postponeTarget(e);
     if (t !== null && (best === null || t > best)) best = t;
   }

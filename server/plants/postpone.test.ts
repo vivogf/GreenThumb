@@ -104,10 +104,10 @@ const store: PostponeStore<MemPlant> & PostponeAllStore = {
     }
     return n;
   },
-  async snoozePlantsForUser(ids, userId, on, until) {
+  async snoozePlantsForUser(ids, userId, on, until, stillDue) {
     let n = 0;
     for (const p of plants.filter((x) => ids.includes(x.id) && x.user_id === String(userId))) {
-      if ((p.snoozed_until ?? "") >= until) continue;
+      if ((p.snoozed_until ?? "") >= until || !stillDue(p)) continue;
       p.snoozed_until = until;
       insertEvent({ plant_id: p.id, user_id: p.user_id, type: "postpone", occurred_on: on, postpone_days: 1, soil_moist: null });
       n += 1;
@@ -184,6 +184,14 @@ test("soil_moist false, null and missing are stored as sent (missing = null)", a
   assert.equal((await postpone(b.id, A, { days: 1, soil_moist: null, on: T })).json.event.soil_moist, null);
   assert.equal((await postpone(c.id, A, { days: 1 })).json.event.soil_moist, null);
   assert.equal(c.snoozed_until, day(1));
+});
+
+test("on: null is read like a missing on (today)", async () => {
+  const p = addPlant(A);
+  const r = await call(`/api/plants/${p.id}/postpone`, A, { days: 2, on: null });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.event.occurred_on, T);
+  assert.equal(p.snoozed_until, day(2));
 });
 
 test("missing on is the user's local today, not the UTC date", async () => {
@@ -306,6 +314,25 @@ for (const [label, body] of [["no body", undefined], ["{}", {}]] as const) {
     assert.equal(events.length, 0);
   });
 }
+
+test("postpone-all snooze skips a plant watered between the due read and the write", async () => {
+  const p = addPlant(A);
+  const read = store.getPlantsByUserId;
+  store.getPlantsByUserId = async (userId) => {
+    const snapshot = (await read(userId)).map((x) => ({ ...x }));
+    p.last_watered_date = T; // a concurrent watering commits after the handler read the due list
+    return snapshot;
+  };
+  try {
+    const r = await call("/api/plants/postpone-all", A, { mode: "snooze" });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.count, 0);
+    assert.equal(p.snoozed_until, null);
+    assert.equal(events.filter((e) => e.plant_id === p.id).length, 0);
+  } finally {
+    store.getPlantsByUserId = read;
+  }
+});
 
 test("postpone-all with an unknown mode is a 400 and changes nothing", async () => {
   const f = fixtureAD();

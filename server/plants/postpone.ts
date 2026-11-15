@@ -107,10 +107,17 @@ export interface PostponeAllStore {
   getPlantsByUserId(userId: string): Promise<PostponeAllPlant[]>;
   setLastWateredForUser(ids: string[], userId: number, date: string, journal: boolean): Promise<number>;
   /**
-   * One transaction: for each owned plant whose snooze is still before `until`, snoozed_until = until and
-   * one postpone entry (1 day, soil_moist NULL) on `on`. Returns how many plants it snoozed.
+   * One transaction: for each owned plant that, re-read under a row lock, is still `stillDue` and snoozed
+   * before `until`, snoozed_until = until and one postpone entry (1 day, soil_moist NULL) on `on`.
+   * Returns how many plants it snoozed.
    */
-  snoozePlantsForUser(ids: string[], userId: number, on: string, until: string): Promise<number>;
+  snoozePlantsForUser(
+    ids: string[],
+    userId: number,
+    on: string,
+    until: string,
+    stillDue: (plant: PostponeAllPlant) => boolean,
+  ): Promise<number>;
 }
 
 /** POST /api/plants/postpone-all (behind requireAuth). Due plants come from the due rule. */
@@ -127,7 +134,9 @@ export function createPostponeAllHandler(deps: { store: PostponeAllStore; now?: 
       const today = userToday(user, at);
       const count =
         mode.data === "snooze"
-          ? await deps.store.snoozePlantsForUser(dueIds, userId, today, addDaysToDateString(today, 1))
+          ? await deps.store.snoozePlantsForUser(dueIds, userId, today, addDaysToDateString(today, 1), (p) =>
+              plantsDueForWatering([p], user, at).length === 1,
+            )
           : // Legacy (0.8.x app, RN app, web client): pretend the plant was watered yesterday; no journal entry.
             await deps.store.setLastWateredForUser(dueIds, userId, addDaysToDateString(today, -1), false);
       res.json({ success: true, count });

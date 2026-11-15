@@ -15,7 +15,7 @@ import { createDiagnoseHandler } from "./diagnosis/route";
 import { createDiagnosisProvider } from "./diagnosis/provider";
 import { createStandaloneDiagnoseHandler } from "./diagnosis/standaloneRoute";
 import { createProgressHandler } from "./progress/route";
-import { addDaysToDateString } from "@shared/care/userDate";
+import { createPostponeAllHandler, createPostponeHandler } from "./plants/postpone";
 import { plantsDueForWatering, userToday } from "./care/schedule";
 import { indexReminderData, reminderEligible, reminderFor } from "./push/reminders";
 import { notifTitle, plantCountText } from "./push/text";
@@ -205,15 +205,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/plants/postpone-all", requireAuth, async (req: Request, res) => {
-    try {
-      // Postpone = pretend the plant was watered yesterday (user-local). It is not care, so no journal event.
-      const count = await setDuePlantsWatered(req.session.userId!, (today) => addDaysToDateString(today, -1), false);
-      res.json({ success: true, count });
-    } catch (error) {
-      plantRouteError(res, "Error postponing all plants", error);
-    }
-  });
+  // {"mode":"snooze"} snoozes due plants to tomorrow; no body or {} keeps the legacy fake watering (server/plants/postpone.ts).
+  app.post("/api/plants/postpone-all", requireAuth, createPostponeAllHandler({ store: storage }));
+
+  // Snooze one plant: {days, soil_moist, on}. Session and ownership are checked inside the handler.
+  app.post("/api/plants/:id/postpone", createPostponeHandler({ store: storage, userTimezone }));
 
   // Care journal. Session and plant ownership are checked inside the handlers (404 for foreign plants).
   const journal = createJournalHandlers({ store: storage, userTimezone });

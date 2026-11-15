@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { plants, users, apiUsage, careEvents, plantPhotos, userAchievements, pushSubscriptions, expoPushSubscriptions, fcmPushSubscriptions, type Plant, type PushSubscription, type InsertPushSubscription, type ExpoPushSubscription, type FcmPushSubscription } from "@shared/schema";
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { PlantPatch } from "./plants/plantInput";
 import type { NewPlant, PlantCreateStore } from "./plants/createRoute";
 import { publicUserColumns, type PublicUser } from "./auth/publicUser";
@@ -9,7 +9,8 @@ import { deleteOtherSessionsSql } from "./auth/sessions";
 import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
 import type { SeasonMode } from "@shared/season/rule";
-import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, type CursorKey, type JournalEvent } from "./journal/careEvents";
+import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
+import type { PostponeAllStore, PostponeInput, PostponeResult, PostponeStore } from "./plants/postpone";
 import type { CareEventRow, DeleteEventResult, JournalStore } from "./journal/eventsRoute";
 import type { NewTimelinePhoto, TimelinePhotoRow, TimelineStore } from "./journal/photosRoute";
 import type { ProgressData, ProgressStore } from "./progress/route";
@@ -30,6 +31,14 @@ const careEventColumns = {
   created_at: sql<string>`to_char(${careEvents.created_at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
 };
 
+// The pre-0.9 row shape plus the postpone fields: only for clients that opt in (?include=postpone)
+// and for the postpone route's answer.
+const careEventColumnsWithPostpone = {
+  ...careEventColumns,
+  postpone_days: careEvents.postpone_days,
+  soil_moist: careEvents.soil_moist,
+};
+
 const plantPhotoColumns = {
   id: plantPhotos.id,
   url: plantPhotos.url,
@@ -47,7 +56,7 @@ export type DeletedAccountPhotos = { photo_urls: string[]; object_keys: string[]
 const client = postgres(process.env.DATABASE_URL!);
 const db = drizzle(client);
 
-export interface IStorage extends UsageStore, UsageCounter, JournalStore, TimelineStore, ProgressStore, PlantCreateStore {
+export interface IStorage extends UsageStore, UsageCounter, JournalStore, TimelineStore, ProgressStore, PlantCreateStore, PostponeStore<Plant>, PostponeAllStore {
   // User methods. Every one selects and returns only publicUserColumns (server/auth/publicUser.ts),
   // and the key methods take hashes only (server/auth/keyQueries.ts).
   /** keyHash = generateRecoveryKey().hash; the key itself never reaches the database. */
@@ -74,7 +83,7 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   updatePlantForUser(id: string, userId: number, patch: PlantPatch): Promise<Plant | null>;
   /** Also deletes the plant's timeline rows; returns the cover URL and timeline object keys, or null when nothing was deleted. */
   deletePlantForUser(id: string, userId: number): Promise<DeletedPlant | null>;
-  /** With journal=true a water event is recorded for each plant whose date moves forward. */
+  /** With journal=true a water event is recorded, and the snooze cleared, for each plant whose date moves forward. */
   setLastWateredForUser(ids: string[], userId: number, date: string, journal: boolean): Promise<number>;
   getAllPlants(): Promise<Plant[]>;
   // Same as getAllPlants() but excludes photo_url (base64 blob, ~50-200 KB per
@@ -240,9 +249,11 @@ export class DbStorage implements IStorage {
         .where(and(eq(plants.id, id), eq(plants.user_id, String(userId))))
         .for("update");
       if (!old) return null;
+      // A recorded watering ends the snooze; a backward or same-day correction keeps it.
+      const set = recordsWatering(old, patch) ? { ...patch, snoozed_until: null } : patch;
       const [result] = await tx
         .update(plants)
-        .set(patch)
+        .set(set)
         .where(and(eq(plants.id, id), eq(plants.user_id, String(userId))))
         .returning();
       if (!result) return null;
@@ -299,6 +310,13 @@ export class DbStorage implements IStorage {
         .where(owned)
         .returning({ id: plants.id });
       if (journal) {
+        const watered = before.filter((p) => recordsWatering(p, { last_watered_date: date })).map((p) => p.id);
+        if (watered.length > 0) {
+          await tx
+            .update(plants)
+            .set({ snoozed_until: null })
+            .where(and(inArray(plants.id, watered), eq(plants.user_id, String(userId))));
+        }
         const rows = before.flatMap((p) =>
           inferCareEvents(p, { last_watered_date: date }).map((e) => ({
             plant_id: p.id,
@@ -314,14 +332,17 @@ export class DbStorage implements IStorage {
   }
 
   // JournalStore: callers check plant ownership first; every query still carries the ids it relies on.
-  async listEvents(plantId: string, limit: number, before: CursorKey | null): Promise<CareEventRow[]> {
+  async listEvents(plantId: string, limit: number, before: CursorKey | null, options?: { includePostpone?: boolean }): Promise<CareEventRow[]> {
     const after = before
       ? sql`(${careEvents.occurred_on}, ${careEvents.created_at}, ${careEvents.id}) < (${before.occurred_on}::date, ${before.created_at}::timestamptz, ${before.id}::uuid)`
       : undefined;
+    const includePostpone = options?.includePostpone === true;
+    // Filtered in SQL, so a page never comes back short or empty while more rows follow.
+    const types = includePostpone ? undefined : ne(careEvents.type, "postpone");
     return await db
-      .select(careEventColumns)
+      .select(includePostpone ? careEventColumnsWithPostpone : careEventColumns)
       .from(careEvents)
-      .where(and(eq(careEvents.plant_id, plantId), after))
+      .where(and(eq(careEvents.plant_id, plantId), after, types))
       .orderBy(desc(careEvents.occurred_on), desc(careEvents.created_at), desc(careEvents.id))
       .limit(limit);
   }
@@ -345,11 +366,33 @@ export class DbStorage implements IStorage {
         .for("update");
       if (!plant) return { status: "missing" } as const;
       const match = and(eq(careEvents.id, eventId), eq(careEvents.plant_id, plantId), eq(careEvents.user_id, uid));
-      const [event] = await tx.select({ type: careEvents.type, occurred_on: careEvents.occurred_on }).from(careEvents).where(match);
+      const [event] = await tx
+        .select({ type: careEvents.type, occurred_on: careEvents.occurred_on, postpone_days: careEvents.postpone_days })
+        .from(careEvents)
+        .where(match);
       if (!event) return { status: "missing" } as const;
       if (event.type === "photo") return { status: "photo" } as const;
       await tx.delete(careEvents).where(match);
       if (event.type === "note") return { status: "deleted", plant: null } as const;
+      if (event.type === "postpone") {
+        const created = sql<string>`to_char(${careEvents.created_at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+        const remaining = await tx
+          .select({ occurred_on: careEvents.occurred_on, postpone_days: careEvents.postpone_days, created_at: created })
+          .from(careEvents)
+          .where(and(eq(careEvents.plant_id, plantId), eq(careEvents.type, "postpone")));
+        const [newestWater] = await tx
+          .select({ created_at: sql<string | null>`max(${created})` })
+          .from(careEvents)
+          .where(and(eq(careEvents.plant_id, plantId), eq(careEvents.type, "water")));
+        const next = snoozeAfterPostponeDelete(event, plant.snoozed_until, plant.last_watered_date, newestWater?.created_at ?? null, remaining);
+        if (next === undefined) return { status: "deleted", plant } as const;
+        const [updated] = await tx
+          .update(plants)
+          .set({ snoozed_until: next })
+          .where(and(eq(plants.id, plantId), eq(plants.user_id, uid)))
+          .returning();
+        return { status: "deleted", plant: updated } as const;
+      }
       const field = CARE_DATE_FIELDS[event.type];
       const remaining = await tx
         .select({ occurred_on: careEvents.occurred_on })
@@ -363,6 +406,53 @@ export class DbStorage implements IStorage {
         .where(and(eq(plants.id, plantId), eq(plants.user_id, uid)))
         .returning();
       return { status: "deleted", plant: updated } as const;
+    });
+  }
+
+  async postponePlantForUser(id: string, userId: number, input: PostponeInput & { until: string }): Promise<PostponeResult<Plant> | null> {
+    const uid = String(userId);
+    return await db.transaction(async (tx) => {
+      const [plant] = await tx
+        .update(plants)
+        .set({ snoozed_until: input.until })
+        .where(and(eq(plants.id, id), eq(plants.user_id, uid)))
+        .returning();
+      if (!plant) return null;
+      const [event] = await tx
+        .insert(careEvents)
+        .values({
+          plant_id: id,
+          user_id: uid,
+          type: "postpone",
+          occurred_on: input.on,
+          postpone_days: input.days,
+          soil_moist: input.soil_moist,
+        })
+        .returning(careEventColumnsWithPostpone);
+      return { plant, event };
+    });
+  }
+
+  async snoozePlantsForUser(ids: string[], userId: number, on: string, until: string): Promise<number> {
+    if (ids.length === 0) return 0;
+    const uid = String(userId);
+    return await db.transaction(async (tx) => {
+      const locked = await tx
+        .select({ id: plants.id, snoozed_until: plants.snoozed_until })
+        .from(plants)
+        .where(and(inArray(plants.id, ids), eq(plants.user_id, uid)))
+        .for("update");
+      // Re-checked under the lock: a concurrent identical call already moved these to `until`.
+      const targets = locked.filter((p) => (p.snoozed_until ?? "") < until).map((p) => p.id);
+      if (targets.length === 0) return 0;
+      await tx
+        .update(plants)
+        .set({ snoozed_until: until })
+        .where(and(inArray(plants.id, targets), eq(plants.user_id, uid)));
+      await tx.insert(careEvents).values(
+        targets.map((plantId) => ({ plant_id: plantId, user_id: uid, type: "postpone" as const, occurred_on: on, postpone_days: 1, soil_moist: null })),
+      );
+      return targets.length;
     });
   }
 
@@ -472,6 +562,7 @@ export class DbStorage implements IStorage {
         location: plants.location,
         water_frequency_days: plants.water_frequency_days,
         last_watered_date: plants.last_watered_date,
+        snoozed_until: plants.snoozed_until,
         fertilize_frequency_days: plants.fertilize_frequency_days,
         last_fertilized_date: plants.last_fertilized_date,
         repot_frequency_months: plants.repot_frequency_months,

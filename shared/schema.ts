@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { sql } from "drizzle-orm";
-import { pgTable, text, integer, timestamp, uuid, serial, date, primaryKey, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, text, integer, boolean, timestamp, uuid, serial, date, primaryKey, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 
 // Users table - anonymous UUID-based authentication
@@ -54,6 +54,9 @@ export const plants = pgTable("plants", {
   species_name: text("species_name"),
   // Idempotency-Key of the POST that created the row (migration 010); unique per user where set.
   client_request_id: text("client_request_id"),
+  // Watering is not due before this user-local date (migration 011); NULL = no snooze. Set only by
+  // postpone, cleared when a watering is recorded; never client-editable through PATCH.
+  snoozed_until: text("snoozed_until"),
   created_at: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [
   uniqueIndex("plants_user_client_request_id_key")
@@ -65,7 +68,7 @@ export type Plant = typeof plants.$inferSelect;
 
 // Schema for frontend form (without user_id - added by backend)
 export const insertPlantSchema = createInsertSchema(plants)
-  .omit({ id: true, created_at: true, user_id: true, client_request_id: true })
+  .omit({ id: true, created_at: true, user_id: true, client_request_id: true, snoozed_until: true })
   .extend({
     last_watered_date: z.string(),
     notes: z.string().optional().default(""),
@@ -145,10 +148,14 @@ export const careEvents = pgTable("care_events", {
   id: uuid("id").primaryKey().defaultRandom(),
   plant_id: uuid("plant_id").notNull().references(() => plants.id, { onDelete: "cascade" }),
   user_id: text("user_id").notNull(),
-  type: text("type").$type<"water" | "fertilize" | "repot" | "prune" | "note" | "photo">().notNull(),
+  type: text("type").$type<"water" | "fertilize" | "repot" | "prune" | "note" | "photo" | "postpone">().notNull(),
   occurred_on: date("occurred_on", { mode: "string" }).notNull(),
   note: text("note"),
   photo_id: uuid("photo_id").references(() => plantPhotos.id, { onDelete: "cascade" }),
+  // Postpone entries only (migration 011, CHECKs there): days 1–14 and the "soil still moist?" answer
+  // (NULL = not asked or no answer).
+  postpone_days: integer("postpone_days"),
+  soil_moist: boolean("soil_moist"),
   created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

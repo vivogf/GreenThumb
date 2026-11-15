@@ -59,6 +59,39 @@ for (const mode of Object.keys(EXPECTED)) {
   }
 }
 
+// VAL-WATER-011: snooze moves only the watering due date. D = 2026-01-20, mode off (no seasonal stretch).
+test("a user whose only due plant is snoozed gets no reminder", () => {
+  const ctx = { ...indexReminderData([user("off")], [plant("S", { last_watered_date: "2026-01-01", snoozed_until: "2026-01-21" })]), now: NOW, eligible: () => true };
+  assert.equal(reminderFor(CHANNELS.web, ctx), null);
+});
+
+test("one snoozed and one due plant → a reminder counting 1", () => {
+  const plants = [
+    plant("S", { last_watered_date: "2026-01-01", snoozed_until: "2026-01-25" }),
+    plant("Due", { last_watered_date: "2026-01-01" }),
+  ];
+  const r = reminderFor(CHANNELS.fcm, { ...indexReminderData([user("off")], plants), now: NOW, eligible: () => true });
+  assert.deepEqual(r?.plants.map((p) => p.id), ["Due"]);
+  assert.equal(r?.count, 1);
+});
+
+test("a snooze that ends today is due today", () => {
+  const ctx = { ...indexReminderData([user("off")], [plant("S", { last_watered_date: "2026-01-01", snoozed_until: "2026-01-20" })]), now: NOW, eligible: () => true };
+  assert.equal(reminderFor(CHANNELS.expo, ctx)?.count, 1);
+});
+
+test("a snoozed plant still counts when fertilizing, repotting or pruning is due", () => {
+  const snoozed = { last_watered_date: "2026-01-01", snoozed_until: "2026-01-25" };
+  for (const over of [
+    { fertilize_frequency_days: 30, last_fertilized_date: "2025-12-01" },
+    { repot_frequency_months: 1, last_repotted_date: "2025-12-01" },
+    { prune_frequency_months: 1, last_pruned_date: "2025-12-01" },
+  ]) {
+    const ctx = { ...indexReminderData([user("off")], [plant("S", { ...snoozed, ...over })]), now: NOW, eligible: () => true };
+    assert.equal(reminderFor(CHANNELS.web, ctx)?.count, 1, JSON.stringify(over));
+  }
+});
+
 test("language: en only for 'en', otherwise ru", () => {
   const ctx = { ...indexReminderData([user("off")], PLANTS), now: NOW, eligible: () => true };
   assert.equal(reminderFor(CHANNELS.fcm, ctx)?.lang, "en");

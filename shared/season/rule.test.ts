@@ -22,6 +22,8 @@ type Vector = {
   hemisphere: string;
   effectiveDays: number;
   nextDue: string;
+  /** Snooze cases only (architecture §3.2): nextDue = max(seasonal, snoozedUntil); effectiveDays stays seasonal. */
+  snoozedUntil?: string | null;
 };
 
 // Read the shared file itself (not a copy): the KMP app runs the same bytes.
@@ -33,11 +35,19 @@ test("vector file has at least 40 cases", () => {
   assert.ok(vectors.length >= 40, `only ${vectors.length}`);
 });
 
+test("vector file has snooze cases on both sides of the seasonal due date", () => {
+  const snooze = vectors.filter((v) => "snoozedUntil" in v);
+  assert.ok(snooze.length >= 9, `only ${snooze.length}`);
+  assert.ok(snooze.some((v) => v.snoozedUntil === v.nextDue), "a case where the snooze wins");
+  assert.ok(snooze.some((v) => v.snoozedUntil && v.snoozedUntil < v.nextDue), "a case where the season wins");
+  assert.ok(snooze.some((v) => v.snoozedUntil === null), "a null snooze");
+});
+
 for (const [i, v] of vectors.entries()) {
   test(`vector ${i}: ${v.name}`, () => {
     assert.equal(hemisphere(v.tz), v.hemisphere, "hemisphere");
     assert.equal(effectiveWaterIntervalDays(v.baseDays, v.lastWatered, v.mode, v.tz), v.effectiveDays, "effectiveDays");
-    assert.equal(nextWaterDue(v.lastWatered, v.baseDays, v.mode, v.tz), v.nextDue, "nextDue");
+    assert.equal(nextWaterDue(v.lastWatered, v.baseDays, v.mode, v.tz, v.snoozedUntil), v.nextDue, "nextDue");
   });
 }
 

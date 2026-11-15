@@ -125,8 +125,8 @@ test("cursor round-trips and rejects garbage", () => {
 });
 
 test("events query: default 50, bounds 1..100, invalid cursor rejected", () => {
-  assert.deepEqual(parseEventsQuery({}), { ok: true, data: { limit: 50, before: null } });
-  assert.deepEqual(parseEventsQuery({ limit: "2" }), { ok: true, data: { limit: 2, before: null } });
+  assert.deepEqual(parseEventsQuery({}), { ok: true, data: { limit: 50, before: null, includePostpone: false } });
+  assert.deepEqual(parseEventsQuery({ limit: "2" }), { ok: true, data: { limit: 2, before: null, includePostpone: false } });
   for (const limit of ["0", "101", "abc", "1.5", ["1", "2"]]) {
     assert.equal(parseEventsQuery({ limit }).ok, false, String(limit));
   }

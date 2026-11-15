@@ -1,6 +1,6 @@
-import { localDateInTz, normalizeCareDate } from "../../shared/care/userDate";
+import { addDaysToDateString, localDateInTz, normalizeCareDate } from "../../shared/care/userDate";
 
-export const CARE_EVENT_TYPES = ["water", "fertilize", "repot", "prune", "note", "photo"] as const;
+export const CARE_EVENT_TYPES = ["water", "fertilize", "repot", "prune", "note", "photo", "postpone"] as const;
 export type CareEventType = (typeof CARE_EVENT_TYPES)[number];
 
 export const NOTE_MAX_CHARS = 1000;
@@ -111,6 +111,46 @@ export function lastDateAfterDelete(
   return remaining.reduce<string | null>((max, d) => (max === null || d > max ? d : max), null);
 }
 
+/** True when a plant update records a watering (the water date moves forward); that ends a snooze. */
+export function recordsWatering(old: CareDates, patch: CareDates): boolean {
+  return inferCareEvents(old, patch).some((e) => e.type === "water");
+}
+
+export type PostponeEntry = { occurred_on: string; postpone_days: number | null; created_at: string };
+
+/** The date a postpone entry snoozed the plant until: occurred_on + postpone_days. */
+export function postponeTarget(e: Pick<PostponeEntry, "occurred_on" | "postpone_days">): string | null {
+  if (!e.postpone_days) return null;
+  return addDaysToDateString(e.occurred_on.slice(0, 10), e.postpone_days);
+}
+
+/**
+ * snoozed_until after a postpone entry is deleted: undefined = leave it. Only the entry whose target is
+ * the current snooze changes it, to the largest target among the remaining postpones after the last
+ * watering, or null (architecture §9). "After the last watering" = occurred_on later than
+ * last_watered_date and, when the plant has water entries, created after the newest of them (a watering
+ * clears the snooze at the moment it is recorded).
+ */
+export function snoozeAfterPostponeDelete(
+  deleted: Pick<PostponeEntry, "occurred_on" | "postpone_days">,
+  currentSnooze: string | null,
+  lastWatered: string,
+  newestWaterCreatedAt: string | null,
+  remaining: PostponeEntry[],
+): string | null | undefined {
+  const target = postponeTarget(deleted);
+  if (currentSnooze === null || target === null || currentSnooze.slice(0, 10) !== target) return undefined;
+  const watered = lastWatered.slice(0, 10);
+  let best: string | null = null;
+  for (const e of remaining) {
+    if (e.occurred_on.slice(0, 10) <= watered) continue;
+    if (newestWaterCreatedAt !== null && e.created_at <= newestWaterCreatedAt) continue;
+    const t = postponeTarget(e);
+    if (t !== null && (best === null || t > best)) best = t;
+  }
+  return best;
+}
+
 export type ParseResult<T> = { ok: true; data: T } | { ok: false; error: string };
 
 /** Validates a POST /events body. Only notes are creatable; automatic types come from care actions. */
@@ -171,7 +211,20 @@ export function decodeCursor(cursor: string): CursorKey | null {
   }
 }
 
-export function parseEventsQuery(query: Record<string, unknown>): ParseResult<{ limit: number; before: CursorKey | null }> {
+export type EventsQuery = { limit: number; before: CursorKey | null; includePostpone: boolean };
+
+/** Optional event types a client must ask for with ?include=; old clients never see them. */
+const INCLUDABLE_TYPES = new Set(["postpone"]);
+
+export function parseEventsQuery(query: Record<string, unknown>): ParseResult<EventsQuery> {
+  let includePostpone = false;
+  if (query.include !== undefined && query.include !== "") {
+    if (typeof query.include !== "string") return { ok: false, error: "include: expected postpone" };
+    for (const part of query.include.split(",")) {
+      if (!INCLUDABLE_TYPES.has(part.trim())) return { ok: false, error: "include: expected postpone" };
+      includePostpone = true;
+    }
+  }
   let limit = EVENTS_DEFAULT_LIMIT;
   if (query.limit !== undefined) {
     if (typeof query.limit !== "string" || !/^\d{1,3}$/.test(query.limit)) {
@@ -185,5 +238,5 @@ export function parseEventsQuery(query: Record<string, unknown>): ParseResult<{ 
     before = typeof query.before === "string" ? decodeCursor(query.before) : null;
     if (!before) return { ok: false, error: "before: invalid cursor" };
   }
-  return { ok: true, data: { limit, before } };
+  return { ok: true, data: { limit, before, includePostpone } };
 }

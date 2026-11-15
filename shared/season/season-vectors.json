@@ -48,5 +48,16 @@
   {"name":"north Feb 28 non-leap","tz":"Europe/Moscow","mode":"north","lastWatered":"2026-02-28","baseDays":9,"hemisphere":"north","effectiveDays":14,"nextDue":"2026-03-14"},
   {"name":"auto Mar 1 not dormant","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-03-01","baseDays":9,"hemisphere":"north","effectiveDays":9,"nextDue":"2026-03-10"},
   {"name":"auto Moscow Sep 1","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-09-01","baseDays":7,"hemisphere":"north","effectiveDays":7,"nextDue":"2026-09-08"},
-  {"name":"auto Moscow December base 10","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-12-01","baseDays":10,"hemisphere":"north","effectiveDays":15,"nextDue":"2026-12-16"}
+  {"name":"auto Moscow December base 10","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-12-01","baseDays":10,"hemisphere":"north","effectiveDays":15,"nextDue":"2026-12-16"},
+  {"name":"snooze before seasonal due keeps seasonal","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-10-31","baseDays":7,"hemisphere":"north","effectiveDays":7,"nextDue":"2026-11-07","snoozedUntil":"2026-11-05"},
+  {"name":"snooze after seasonal due wins","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-10-31","baseDays":7,"hemisphere":"north","effectiveDays":7,"nextDue":"2026-11-09","snoozedUntil":"2026-11-09"},
+  {"name":"snooze equal to seasonal due","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-10-31","baseDays":7,"hemisphere":"north","effectiveDays":7,"nextDue":"2026-11-07","snoozedUntil":"2026-11-07"},
+  {"name":"snooze after winter x1.5 due wins","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-11-01","baseDays":7,"hemisphere":"north","effectiveDays":11,"nextDue":"2026-11-14","snoozedUntil":"2026-11-14"},
+  {"name":"snooze before winter x1.5 due keeps seasonal","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-11-01","baseDays":7,"hemisphere":"north","effectiveDays":11,"nextDue":"2026-11-12","snoozedUntil":"2026-11-10"},
+  {"name":"null snooze is the seasonal rule","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-11-01","baseDays":7,"hemisphere":"north","effectiveDays":11,"nextDue":"2026-11-12","snoozedUntil":null},
+  {"name":"snooze crosses year end","tz":"Europe/Moscow","mode":"north","lastWatered":"2026-12-20","baseDays":10,"hemisphere":"north","effectiveDays":15,"nextDue":"2027-01-06","snoozedUntil":"2027-01-06"},
+  {"name":"snooze in southern dormant month","tz":"Australia/Sydney","mode":"auto","lastWatered":"2026-05-01","baseDays":9,"hemisphere":"south","effectiveDays":14,"nextDue":"2026-05-16","snoozedUntil":"2026-05-16"},
+  {"name":"snooze with mode off","tz":"Europe/Moscow","mode":"off","lastWatered":"2026-01-10","baseDays":10,"hemisphere":"north","effectiveDays":10,"nextDue":"2026-01-25","snoozedUntil":"2026-01-25"},
+  {"name":"snooze one day before leap-day due keeps seasonal","tz":"Europe/Moscow","mode":"north","lastWatered":"2028-02-29","baseDays":1,"hemisphere":"north","effectiveDays":2,"nextDue":"2028-03-02","snoozedUntil":"2028-03-01"},
+  {"name":"malformed snooze is ignored","tz":"Europe/Moscow","mode":"auto","lastWatered":"2026-10-31","baseDays":7,"hemisphere":"north","effectiveDays":7,"nextDue":"2026-11-07","snoozedUntil":"2026-13-01"}
 ]

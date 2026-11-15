@@ -68,11 +68,31 @@ export function effectiveWaterIntervalDays(
   return isDormantWatering(lastWatered, mode, tz) ? Math.ceil((baseDays * 3) / 2) : baseDays;
 }
 
+const REAL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** The snooze date as YYYY-MM-DD, or null when it is absent or not a real calendar date. */
+export function snoozeDate(snoozedUntil: string | null | undefined): string | null {
+  const s = typeof snoozedUntil === "string" ? snoozedUntil.slice(0, 10) : "";
+  const m = REAL_DATE.exec(s);
+  if (!m) return null;
+  const t = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return t.getUTCFullYear() === Number(m[1]) && t.getUTCMonth() === Number(m[2]) - 1 && t.getUTCDate() === Number(m[3])
+    ? s
+    : null;
+}
+
+/**
+ * Next watering date: the seasonal due date, or the snooze date when that is later
+ * (max(seasonal, snoozed_until), architecture §3.2). A missing or malformed snooze is ignored.
+ */
 export function nextWaterDue(
   lastWatered: string,
   baseDays: number,
   mode: SeasonMode,
   tz: string | null | undefined,
+  snoozedUntil?: string | null,
 ): string {
-  return addDaysToDateString(lastWatered.slice(0, 10), effectiveWaterIntervalDays(baseDays, lastWatered, mode, tz));
+  const seasonal = addDaysToDateString(lastWatered.slice(0, 10), effectiveWaterIntervalDays(baseDays, lastWatered, mode, tz));
+  const snooze = snoozeDate(snoozedUntil);
+  return snooze !== null && snooze > seasonal ? snooze : seasonal;
 }

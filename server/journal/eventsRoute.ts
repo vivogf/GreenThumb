@@ -15,6 +15,9 @@ export type CareEventRow = {
   note: string | null;
   photo_id: string | null;
   created_at: string;
+  /** Only in answers that opted in with ?include=postpone, and in the postpone route's answer. */
+  postpone_days?: number | null;
+  soil_moist?: boolean | null;
 };
 
 /** plant: the updated plant row for a care entry (its last date may have moved), null for a note. */
@@ -25,8 +28,11 @@ export type DeleteEventResult =
 
 export interface JournalStore {
   getPlantForUser(id: string, userId: number): Promise<{ id: string } | null>;
-  /** Newest first, strictly after `before` in that order. */
-  listEvents(plantId: string, limit: number, before: CursorKey | null): Promise<CareEventRow[]>;
+  /**
+   * Newest first, strictly after `before` in that order. Postpone entries (and the postpone_days /
+   * soil_moist fields) only with includePostpone, so old clients keep the old types and row shape.
+   */
+  listEvents(plantId: string, limit: number, before: CursorKey | null, options?: { includePostpone?: boolean }): Promise<CareEventRow[]>;
   insertNote(plantId: string, userId: number, note: string, occurredOn: string): Promise<CareEventRow>;
   /**
    * Matches the event by id, plant and user together. Deleting a care entry recomputes the plant's last
@@ -70,7 +76,9 @@ export function createJournalHandlers(deps: JournalDeps) {
       if (!owned) return;
       const query = parseEventsQuery(req.query as Record<string, unknown>);
       if (!query.ok) return res.status(400).json({ error: query.error });
-      const rows = await deps.store.listEvents(owned.plantId, query.data.limit + 1, query.data.before);
+      const rows = await deps.store.listEvents(owned.plantId, query.data.limit + 1, query.data.before, {
+        includePostpone: query.data.includePostpone,
+      });
       const events = rows.slice(0, query.data.limit);
       const last = events[events.length - 1];
       const nextCursor = rows.length > query.data.limit && last ? encodeCursor(last) : null;

@@ -33,9 +33,10 @@ const store: JournalStore = {
   async getPlantForUser(id, userId) {
     return owners.get(id) === userId ? { id } : null;
   },
-  async listEvents(plantId, limit, beforeKey) {
+  async listEvents(plantId, limit, beforeKey, options) {
     return rows
       .filter((r) => r.plant_id === plantId)
+      .filter((r) => options?.includePostpone === true || r.type !== "postpone")
       .filter((r) => !beforeKey || cmpDesc(keyOf(r), beforeKey) > 0)
       .sort((a, b) => cmpDesc(keyOf(a), keyOf(b)))
       .slice(0, limit);
@@ -154,6 +155,27 @@ test("pagination is newest first and visits every event exactly once", async () 
     .map((r) => r.id);
   assert.deepEqual(seen, expected);
   assert.equal(new Set(seen).size, 55);
+});
+
+test("postpone entries only with ?include=postpone; paging without it never returns them or an empty page", async () => {
+  for (let i = 0; i < 9; i += 1) seed(PLANT_A, A, i % 3 === 0 ? "water" : i % 3 === 1 ? "note" : "postpone", `2026-10-0${i + 1}`, "n");
+  const plain = await call("GET", `/api/plants/${PLANT_A}/events`, A);
+  assert.equal(plain.json.events.length, 6);
+  assert.ok(plain.json.events.every((e: CareEventRow) => e.type !== "postpone"));
+  const opted = await call("GET", `/api/plants/${PLANT_A}/events?include=postpone`, A);
+  assert.equal(opted.json.events.filter((e: CareEventRow) => e.type === "postpone").length, 3);
+  const seen: string[] = [];
+  let cursor: string | null = null;
+  do {
+    const q = cursor ? `?limit=2&before=${encodeURIComponent(cursor)}` : "?limit=2";
+    const page = await call("GET", `/api/plants/${PLANT_A}/events${q}`, A);
+    assert.ok(page.json.events.length > 0);
+    assert.ok(page.json.events.every((e: CareEventRow) => e.type !== "postpone"));
+    seen.push(...page.json.events.map((e: CareEventRow) => e.id));
+    cursor = page.json.nextCursor;
+  } while (cursor);
+  assert.equal(new Set(seen).size, 6);
+  assert.equal((await call("GET", `/api/plants/${PLANT_A}/events?include=everything`, A)).status, 400);
 });
 
 test("bad limit or cursor is a 400", async () => {

@@ -45,7 +45,7 @@ test("at 2026-01-10T17:30Z the off-mode plant is due in Singapore and not in Los
 test("NULL timezone: Moscow date and Moscow hemisphere", () => {
   const p = plant("p", { last_watered_date: "2026-12-01", water_frequency_days: 10 });
   const s = waterScheduleForUser(p, { timezone: null, season_mode: "auto" });
-  assert.deepEqual(s, { baseDays: 10, effectiveDays: 15, nextDue: "2026-12-16", adjusted: true });
+  assert.deepEqual(s, { baseDays: 10, effectiveDays: 15, seasonalDue: "2026-12-16", nextDue: "2026-12-16", adjusted: true, snoozed: false });
 });
 
 test("missing or unknown season_mode behaves as auto", () => {
@@ -96,4 +96,31 @@ test("invalid stored dates are never due", () => {
 test("plantsNeedingCare lists a plant once when several kinds are due", () => {
   const p = plant("p", { last_watered_date: "2026-01-01", last_fertilized_date: "2026-01-01", fertilize_frequency_days: 5 });
   assert.deepEqual(plantsNeedingCare([p], { timezone: "UTC", season_mode: "off" }, new Date("2026-01-20T12:00:00Z")).map((x) => x.id), ["p"]);
+});
+
+// VAL-WATER-006 / §3.2: due = max(seasonal, snoozed_until), for water-all and postpone-all.
+test("plantsDueForWatering skips a plant snoozed past today and takes it back on the snooze day", () => {
+  const user = { timezone: "UTC", season_mode: "off" };
+  const now = new Date("2026-01-20T12:00:00Z");
+  const plants = [
+    plant("overdue"),
+    plant("snoozedFuture", { snoozed_until: "2026-01-21" }),
+    plant("snoozeEndsToday", { snoozed_until: "2026-01-20" }),
+    plant("snoozePast", { snoozed_until: "2026-01-02" }),
+    plant("malformedSnooze", { snoozed_until: "soon" }),
+  ];
+  assert.deepEqual(plantsDueForWatering(plants, user, now).map((p) => p.id), ["overdue", "snoozeEndsToday", "snoozePast", "malformedSnooze"]);
+  const s = waterScheduleForUser(plants[1], user);
+  assert.deepEqual([s?.seasonalDue, s?.nextDue, s?.snoozed], ["2026-01-08", "2026-01-21", true]);
+  const t = waterScheduleForUser(plants[3], user);
+  assert.deepEqual([t?.nextDue, t?.snoozed], ["2026-01-08", false]);
+});
+
+test("a snoozed plant's fertilizing is still due (snooze affects watering only)", () => {
+  const due = careDueOn(
+    plant("f", { snoozed_until: "2026-02-01", fertilize_frequency_days: 10, last_fertilized_date: "2026-01-01" }),
+    { timezone: "UTC", season_mode: "off" },
+    "2026-01-20",
+  );
+  assert.deepEqual(due, { water: false, fertilize: true, repot: false, prune: false });
 });

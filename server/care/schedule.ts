@@ -12,6 +12,8 @@ export type SchedulePlant = {
   name: string;
   water_frequency_days: number;
   last_watered_date: string;
+  /** Watering only: max(seasonal due, snoozed_until). Fertilize, repot and prune ignore it. */
+  snoozed_until?: string | null;
   fertilize_frequency_days: number | null;
   last_fertilized_date: string | null;
   repot_frequency_months: number | null;
@@ -60,7 +62,7 @@ export function careDueOn(plant: SchedulePlant, user: ScheduleUser, today: strin
 }
 
 /** Plants water-all and postpone-all act on: watering due on the user's date at `now`. */
-export function plantsDueForWatering<P extends Pick<SchedulePlant, "last_watered_date" | "water_frequency_days">>(
+export function plantsDueForWatering<P extends Pick<SchedulePlant, "last_watered_date" | "water_frequency_days" | "snoozed_until">>(
   plants: P[],
   user: ScheduleUser,
   now: Date,

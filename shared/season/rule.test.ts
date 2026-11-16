@@ -13,6 +13,7 @@ import {
   type SeasonMode,
 } from "./rule";
 import { calendarDaysFrom } from "../care/dayLabel";
+import { isWaterDueForUser, waterScheduleForUser } from "./forUser";
 
 type Vector = {
   name: string;
@@ -69,7 +70,16 @@ for (const [i, v] of vectors.entries()) {
     const due = nextWaterDue(v.lastWatered, v.baseDays, v.mode, v.tz, v.snoozedUntil);
     assert.equal(due, v.nextDue, "nextDue");
     assert.equal("today" in v, "daysUntil" in v, "today and daysUntil come together");
-    if (v.today !== undefined) assert.equal(calendarDaysFrom(v.today, due), v.daysUntil, "daysUntil");
+    if (v.today !== undefined) {
+      assert.equal(calendarDaysFrom(v.today, due), v.daysUntil, "daysUntil");
+      // The dashboard and push read the plant row through forUser.ts, not through nextWaterDue directly.
+      const plant = { last_watered_date: v.lastWatered, water_frequency_days: v.baseDays, snoozed_until: v.snoozedUntil };
+      const user = { timezone: v.tz, season_mode: v.mode };
+      const schedule = waterScheduleForUser(plant, user);
+      assert.equal(schedule?.nextDue, v.nextDue, "waterScheduleForUser nextDue");
+      assert.equal(calendarDaysFrom(v.today, schedule!.nextDue), v.daysUntil, "dashboard daysUntil");
+      assert.equal(isWaterDueForUser(plant, user, v.today), v.daysUntil! <= 0, "push due");
+    }
   });
 }
 

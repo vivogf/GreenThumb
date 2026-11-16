@@ -12,6 +12,7 @@ import {
   nextWaterDue,
   type SeasonMode,
 } from "./rule";
+import { calendarDaysFrom } from "../care/dayLabel";
 
 type Vector = {
   name: string;
@@ -24,6 +25,9 @@ type Vector = {
   nextDue: string;
   /** Snooze cases only (architecture §3.2): nextDue = max(seasonal, snoozedUntil); effectiveDays stays seasonal. */
   snoozedUntil?: string | null;
+  /** Optional pair: the user-local today and the day count the dashboard shows (negative = overdue). */
+  today?: string;
+  daysUntil?: number;
 };
 
 // Read the shared file itself (not a copy): the KMP app runs the same bytes.
@@ -43,11 +47,29 @@ test("vector file has snooze cases on both sides of the seasonal due date", () =
   assert.ok(snooze.some((v) => v.snoozedUntil === null), "a null snooze");
 });
 
+test("vector file has past snoozes later than the seasonal due, with the overdue count from the snooze", () => {
+  const withToday = vectors.filter((v) => "today" in v);
+  assert.ok(withToday.length >= 5, `only ${withToday.length}`);
+  const pastSnoozeWins = withToday.filter(
+    (v) =>
+      typeof v.snoozedUntil === "string" &&
+      v.snoozedUntil > nextWaterDue(v.lastWatered, v.baseDays, v.mode, v.tz) &&
+      v.snoozedUntil < v.today! &&
+      v.daysUntil! < 0,
+  );
+  assert.ok(pastSnoozeWins.length >= 2, `only ${pastSnoozeWins.length}`);
+  assert.ok(pastSnoozeWins.some((v) => v.effectiveDays > v.baseDays), "a winter x1.5 variant");
+  assert.ok(pastSnoozeWins.some((v) => v.effectiveDays === v.baseDays), "a plain-interval variant");
+});
+
 for (const [i, v] of vectors.entries()) {
   test(`vector ${i}: ${v.name}`, () => {
     assert.equal(hemisphere(v.tz), v.hemisphere, "hemisphere");
     assert.equal(effectiveWaterIntervalDays(v.baseDays, v.lastWatered, v.mode, v.tz), v.effectiveDays, "effectiveDays");
-    assert.equal(nextWaterDue(v.lastWatered, v.baseDays, v.mode, v.tz, v.snoozedUntil), v.nextDue, "nextDue");
+    const due = nextWaterDue(v.lastWatered, v.baseDays, v.mode, v.tz, v.snoozedUntil);
+    assert.equal(due, v.nextDue, "nextDue");
+    assert.equal("today" in v, "daysUntil" in v, "today and daysUntil come together");
+    if (v.today !== undefined) assert.equal(calendarDaysFrom(v.today, due), v.daysUntil, "daysUntil");
   });
 }
 

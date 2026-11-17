@@ -11,6 +11,7 @@ import type { CareEventRow } from "../journal/eventsRoute";
 import {
   createPostponeAllHandler,
   createPostponeHandler,
+  findAppliedPostpone,
   parsePostponeAllMode,
   parsePostponeInput,
   type PostponeAllStore,
@@ -73,6 +74,8 @@ const store: PostponeStore<MemPlant> & PostponeAllStore = {
   async postponePlantForUser(id, userId, input) {
     const plant = plants.find((p) => p.id === id && p.user_id === String(userId));
     if (!plant) return null;
+    const applied = findAppliedPostpone(plant.snoozed_until, input, events.filter((e) => e.plant_id === id));
+    if (applied) return { plant: { ...plant }, event: applied };
     plant.snoozed_until = input.until;
     const event = insertEvent({
       plant_id: id,
@@ -220,6 +223,117 @@ test("a repeated postpone counts from the tap date, not from the previous snooze
   assert.equal((await postpone(a.id, A, { days: 1, soil_moist: false, on: T })).json.plant.snoozed_until, day(1));
   assert.equal((await postpone(a.id, A, { days: 2, soil_moist: true, on: T })).json.plant.snoozed_until, day(2));
   assert.equal(events.filter((e) => e.plant_id === a.id && e.type === "postpone").length, 2);
+});
+
+const postponesOf = (id: string) => events.filter((e) => e.plant_id === id && e.type === "postpone");
+
+test("VAL-CROSS-016: an identical repeat answers 200 with the first entry and writes nothing", async () => {
+  const a = addPlant(A);
+  const body = { days: 2, soil_moist: true, on: T };
+  const first = await postpone(a.id, A, body);
+  const again = await postpone(a.id, A, body);
+  assert.equal(first.status, 200);
+  assert.equal(again.status, 200);
+  assert.deepEqual(Object.keys(again.json).sort(), ["event", "plant"]);
+  assert.deepEqual(again.json, first.json);
+  assert.equal(again.json.plant.snoozed_until, day(2));
+  assert.equal(postponesOf(a.id).length, 1);
+});
+
+test("VAL-CROSS-016: two identical requests in parallel write one entry and both get it", async () => {
+  const a = addPlant(A);
+  const body = { days: 2, soil_moist: false, on: T };
+  const [r1, r2] = await Promise.all([postpone(a.id, A, body), postpone(a.id, A, body)]);
+  assert.deepEqual([r1.status, r2.status], [200, 200]);
+  assert.equal(r1.json.event.id, r2.json.event.id);
+  assert.equal(postponesOf(a.id).length, 1);
+  assert.equal(a.snoozed_until, day(2));
+});
+
+test("VAL-CROSS-016 (a): other days or another soil answer on the same tap date still write an entry", async () => {
+  const a = addPlant(A);
+  await postpone(a.id, A, { days: 2, soil_moist: true, on: T });
+  const longer = await postpone(a.id, A, { days: 3, soil_moist: true, on: T });
+  assert.equal(longer.json.plant.snoozed_until, day(3));
+  for (const soil_moist of [false, null]) {
+    const r = await postpone(a.id, A, { days: 3, soil_moist, on: T });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.event.soil_moist, soil_moist);
+  }
+  // Back to the first request: the snooze is now T+3, not T+2, so this is a new postpone again.
+  const back = await postpone(a.id, A, { days: 2, soil_moist: true, on: T });
+  assert.equal(back.json.plant.snoozed_until, day(2));
+  assert.equal(new Set(postponesOf(a.id).map((e) => e.id)).size, 5);
+});
+
+test("VAL-CROSS-016 (b): the same request after a forward watering cleared the snooze writes a new entry", async () => {
+  const a = addPlant(A);
+  const body = { days: 2, soil_moist: true, on: T };
+  const first = await postpone(a.id, A, body);
+  await store.setLastWateredForUser([a.id], A, T, true);
+  assert.equal(a.snoozed_until, null);
+  const again = await postpone(a.id, A, body);
+  assert.equal(again.status, 200);
+  assert.notEqual(again.json.event.id, first.json.event.id);
+  assert.equal(again.json.plant.snoozed_until, day(2));
+  assert.equal(postponesOf(a.id).length, 2);
+});
+
+test("VAL-CROSS-016 (c): the same days and soil answer on another tap date write a new entry", async () => {
+  const a = addPlant(A);
+  await postpone(a.id, A, { days: 2, soil_moist: true, on: day(-1) });
+  const r = await postpone(a.id, A, { days: 2, soil_moist: true, on: T });
+  assert.equal(r.json.plant.snoozed_until, day(2));
+  assert.deepEqual(postponesOf(a.id).map((e) => e.occurred_on), [day(-1), T]);
+});
+
+test("VAL-CROSS-016: the old shape without on is deduplicated the same way (today, missing soil = null)", async () => {
+  const a = addPlant(A);
+  const first = await postpone(a.id, A, { days: 2 });
+  assert.equal(first.json.plant.snoozed_until, day(2));
+  const again = await postpone(a.id, A, { days: 2 });
+  const explicit = await postpone(a.id, A, { days: 2, soil_moist: null, on: T });
+  assert.equal(again.json.event.id, first.json.event.id);
+  assert.equal(explicit.json.event.id, first.json.event.id);
+  assert.equal(postponesOf(a.id).length, 1);
+});
+
+test("VAL-CROSS-016: errors on an already postponed plant keep their status and change nothing", async () => {
+  const a = addPlant(A);
+  const b = addPlant(B);
+  await postpone(a.id, A, { days: 2, soil_moist: true, on: T });
+  await postpone(b.id, B, { days: 2, soil_moist: true, on: T });
+  const body = { days: 2, soil_moist: true, on: T };
+  assert.equal((await postpone(a.id, A, { ...body, days: 15 })).status, 400);
+  assert.equal((await postpone(a.id, A, { ...body, on: day(-8) })).status, 400);
+  assert.equal((await postpone(a.id, A, { ...body, on: day(2) })).status, 400);
+  assert.equal((await postpone(a.id, null, body)).status, 401);
+  assert.equal((await postpone(b.id, A, body)).status, 404);
+  assert.equal((await postpone(randomUUID(), A, body)).status, 404);
+  assert.equal(a.snoozed_until, day(2));
+  assert.equal(events.length, 2);
+});
+
+test("findAppliedPostpone needs the same snooze, tap date, days and soil answer, and returns the oldest match", () => {
+  const input = { days: 2, soil_moist: true, on: T, until: day(2) };
+  const entry = (over: Partial<CareEventRow>): CareEventRow => ({
+    id: randomUUID(), plant_id: "p", user_id: "1", type: "postpone", occurred_on: T, note: null, photo_id: null,
+    created_at: "2026-11-16T08:00:00.000000Z", postpone_days: 2, soil_moist: true, ...over,
+  });
+  const oldest = entry({});
+  const later = entry({});
+  assert.equal(findAppliedPostpone(day(2), input, [oldest, later]), oldest);
+  assert.equal(findAppliedPostpone(day(3), input, [oldest]), null);
+  assert.equal(findAppliedPostpone(null, input, [oldest]), null);
+  assert.equal(findAppliedPostpone(day(2), input, []), null);
+  assert.equal(findAppliedPostpone(day(2), input, [entry({ type: "water" })]), null);
+  assert.equal(findAppliedPostpone(day(2), input, [entry({ occurred_on: day(-1) })]), null);
+  assert.equal(findAppliedPostpone(day(2), input, [entry({ postpone_days: 3 })]), null);
+  assert.equal(findAppliedPostpone(day(2), input, [entry({ soil_moist: false })]), null);
+  assert.equal(findAppliedPostpone(day(2), input, [entry({ soil_moist: null })]), null);
+  const noSoil = { ...input, soil_moist: null };
+  const missing = entry({ soil_moist: undefined });
+  assert.equal(findAppliedPostpone(day(2), noSoil, [entry({ soil_moist: false }), missing]), missing);
 });
 
 test("invalid input is a 400 and changes nothing", async () => {

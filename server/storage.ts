@@ -10,7 +10,7 @@ import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
-import type { PostponeAllPlant, PostponeAllStore, PostponeInput, PostponeResult, PostponeStore } from "./plants/postpone";
+import { findAppliedPostpone, type PostponeAllPlant, type PostponeAllStore, type PostponeInput, type PostponeResult, type PostponeStore } from "./plants/postpone";
 import type { CareEventRow, DeleteEventResult, JournalStore } from "./journal/eventsRoute";
 import type { NewTimelinePhoto, TimelinePhotoRow, TimelineStore } from "./journal/photosRoute";
 import type { ProgressData, ProgressStore } from "./progress/route";
@@ -412,6 +412,22 @@ export class DbStorage implements IStorage {
   async postponePlantForUser(id: string, userId: number, input: PostponeInput & { until: string }): Promise<PostponeResult<Plant> | null> {
     const uid = String(userId);
     return await db.transaction(async (tx) => {
+      // The row lock serializes identical requests, so the second one sees the first one's entry.
+      const [locked] = await tx
+        .select()
+        .from(plants)
+        .where(and(eq(plants.id, id), eq(plants.user_id, uid)))
+        .for("update");
+      if (!locked) return null;
+      if (locked.snoozed_until === input.until) {
+        const entries = await tx
+          .select(careEventColumnsWithPostpone)
+          .from(careEvents)
+          .where(and(eq(careEvents.plant_id, id), eq(careEvents.type, "postpone"), eq(careEvents.occurred_on, input.on)))
+          .orderBy(careEvents.created_at, careEvents.id);
+        const applied = findAppliedPostpone(locked.snoozed_until, input, entries);
+        if (applied) return { plant: locked, event: applied };
+      }
       const [plant] = await tx
         .update(plants)
         .set({ snoozed_until: input.until })

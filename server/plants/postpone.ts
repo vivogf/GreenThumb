@@ -62,9 +62,36 @@ export function parsePostponeAllMode(body: unknown): ParseResult<PostponeAllMode
 
 export type PostponeResult<P> = { plant: P; event: CareEventRow };
 
+type PostponeEntryFields = { type: string; occurred_on: string; postpone_days?: number | null; soil_moist?: boolean | null };
+
+/**
+ * A postpone repeated after it was already applied (the client replays it when the reply was lost): the
+ * snooze still equals on + days and the plant has a postpone entry with the same tap date, days and soil
+ * answer. Returns the oldest such entry; the caller answers with it and writes nothing. Null = a new postpone.
+ * `entries` must be the plant's entries, oldest first, read under the plant row lock.
+ */
+export function findAppliedPostpone<E extends PostponeEntryFields>(
+  snoozedUntil: string | null,
+  input: PostponeInput & { until: string },
+  entries: readonly E[],
+): E | null {
+  if (snoozedUntil !== input.until) return null;
+  const match = entries.find(
+    (e) =>
+      e.type === "postpone" &&
+      e.occurred_on === input.on &&
+      e.postpone_days === input.days &&
+      (e.soil_moist ?? null) === input.soil_moist,
+  );
+  return match ?? null;
+}
+
 export interface PostponeStore<P = object> {
   getPlantForUser(id: string, userId: number): Promise<P | null>;
-  /** One transaction: snoozed_until = until and one postpone entry on input.on. Null when the plant is gone. */
+  /**
+   * One transaction: snoozed_until = until and one postpone entry on input.on. Null when the plant is gone.
+   * An identical repeat (findAppliedPostpone) writes nothing and answers with the existing entry.
+   */
   postponePlantForUser(id: string, userId: number, input: PostponeInput & { until: string }): Promise<PostponeResult<P> | null>;
 }
 

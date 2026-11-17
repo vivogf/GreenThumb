@@ -55,7 +55,8 @@ export type ImportPhotoInput =
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 // An instant: date, time and a zone (Z or an offset), so Postgres stores the same moment everywhere.
-const INSTANT = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/;
+// Postgres accepts offsets only up to ±15:59.
+const INSTANT = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:0\d|1[0-5]):?[0-5]\d)$/;
 
 const IMPORT_EVENT_TYPES = new Set<string>(CARE_EVENT_TYPES.filter((t) => t !== "photo"));
 
@@ -134,6 +135,7 @@ function parseEvent(raw: unknown, at: string): ParseResult<ImportEvent> {
   if (typeof raw.note === "string") {
     // Code points, to match Postgres char_length in the table's CHECK.
     if (Array.from(raw.note).length > NOTE_MAX_CHARS) return { ok: false, error: `${at}.note: at most ${NOTE_MAX_CHARS} characters` };
+    if (raw.note.includes("\u0000")) return { ok: false, error: `${at}.note: must not contain NUL` };
     note = raw.note;
   } else if (raw.note !== undefined && raw.note !== null) {
     return { ok: false, error: `${at}.note: must be a string` };
@@ -284,6 +286,7 @@ export function parseImportPhoto(body: unknown): ParseResult<ImportPhotoInput> {
   let caption: string | null = null;
   if (typeof body.caption === "string") {
     if (Array.from(body.caption).length > CAPTION_MAX_CHARS) return { ok: false, error: `caption: at most ${CAPTION_MAX_CHARS} characters` };
+    if (body.caption.includes("\u0000")) return { ok: false, error: "caption: must not contain NUL" };
     caption = body.caption === "" ? null : body.caption;
   } else if (body.caption !== undefined && body.caption !== null) {
     return { ok: false, error: "caption: must be a string" };

@@ -98,8 +98,8 @@ export interface ImportStore {
   getPlantForUser(id: string, userId: number): Promise<{ id: string; photo_url: string } | null>;
   /** Server id of the user's timeline photo whose id or import_key equals exportId. */
   findImportedPhoto(userId: number, exportId: string): Promise<string | null>;
-  /** Photo row + its `photo` entry in one transaction; "present" when the import_key is already taken. */
-  insertImportedPhoto(plantId: string, userId: number, photo: NewImportedPhoto): Promise<ImportedPhotoResult>;
+  /** Photo row + its `photo` entry in one transaction; "present" when the import_key is already taken; null when the plant is gone. */
+  insertImportedPhoto(plantId: string, userId: number, photo: NewImportedPhoto): Promise<ImportedPhotoResult | null>;
   /** Sets photo_url under the row lock only while it is empty; null when the plant is gone. */
   setImportedCover(plantId: string, userId: number, url: string): Promise<{ status: ImportStatus; plant: object } | null>;
 }
@@ -248,7 +248,7 @@ export function createImportHandlers(deps: ImportDeps) {
         return res.status(result.status === "added" ? 201 : 200).json(result);
       }
 
-      let result: ImportedPhotoResult;
+      let result: ImportedPhotoResult | null;
       try {
         result = await deps.store.insertImportedPhoto(plant.id, userId, {
           object_key: key,
@@ -262,6 +262,10 @@ export function createImportHandlers(deps: ImportDeps) {
       } catch (error) {
         await removePhotoObjects(objects.store, [key]);
         throw error;
+      }
+      if (!result) {
+        await removePhotoObjects(objects.store, [key]);
+        return res.status(404).json(PLANT_NOT_FOUND);
       }
       if (result.status === "present") {
         await removePhotoObjects(objects.store, [key]);

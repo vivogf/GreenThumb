@@ -120,7 +120,7 @@ All routes live under the `/api` prefix; unknown routes return `404`. Authentica
 | POST | `/api/push/test` | Send a test Web Push notification to the current user | session |
 | POST | `/api/push/check-plants` | Cron check: who needs care — send out reminders | `X-API-Key` or session |
 | POST | `/api/import` | Import plants and journal entries from an export file; returns the new ids and the photos still needed (see [Import](#import)) | session |
-| POST | `/api/import/photos` | Import one photo, or the cover of an imported plant | session |
+| POST | `/api/import/photos` | Import one photo, or a cover for a plant that has none | session |
 
 ### Import
 

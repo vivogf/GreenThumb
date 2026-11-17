@@ -24,6 +24,7 @@ let deletedKeys: string[];
 let storeConfigured: boolean;
 let raceNextPhoto: boolean;
 let raceNextCover: boolean;
+let goneNextPhoto: boolean;
 let calls: number;
 
 const isUuid = (s: string) => /^[0-9a-f-]{36}$/.test(s);
@@ -80,6 +81,10 @@ const store: ImportStore = {
   },
   async insertImportedPhoto(plantId, userId, p: NewImportedPhoto) {
     const uid = String(userId);
+    if (goneNextPhoto) {
+      goneNextPhoto = false;
+      return null;
+    }
     const existing = photos.find((x) => x.user_id === uid && x.import_key === p.import_key);
     if (existing || raceNextPhoto) {
       raceNextPhoto = false;
@@ -144,6 +149,7 @@ beforeEach(() => {
   storeConfigured = true;
   raceNextPhoto = false;
   raceNextCover = false;
+  goneNextPhoto = false;
   calls = 0;
 });
 
@@ -388,6 +394,17 @@ test("photo import race: a key conflict at insert removes the uploaded object at
   const r = await call("/api/import/photos", A, { plant_id: plantId, export_id: randomUUID(), photo: JPEG, taken_on: "2026-03-04" });
   assert.equal(r.status, 200);
   assert.equal(r.json.status, "present");
+  assert.equal(objects.size, 0);
+  assert.equal(deletedKeys.length, 1);
+});
+
+test("photo import for a plant deleted during the upload is 404 and removes the uploaded object", async () => {
+  const { body } = fileOf();
+  const plantId = (await call("/api/import", A, body)).json.plants[0].id;
+  goneNextPhoto = true;
+  const r = await call("/api/import/photos", A, { plant_id: plantId, export_id: randomUUID(), photo: JPEG, taken_on: "2026-03-04" });
+  assert.equal(r.status, 404);
+  assert.deepEqual(r.json, { error: "Plant not found" });
   assert.equal(objects.size, 0);
   assert.equal(deletedKeys.length, 1);
 });

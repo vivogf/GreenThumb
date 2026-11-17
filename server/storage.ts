@@ -120,6 +120,14 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   ping(): Promise<void>;
 }
 
+/**
+ * One import write per user at a time (POST /api/import and /api/import/photos). Without it, two imports
+ * that insert the same new plants in a different order deadlock on the client_request_id index.
+ */
+async function lockImports(tx: { execute: typeof db.execute }, userId: number) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`import:${userId}`}::text))`);
+}
+
 export class DbStorage implements IStorage {
   // User methods
   async createAnonymousUser(name: string | undefined, keyHash: string): Promise<PublicUser> {
@@ -529,17 +537,21 @@ export class DbStorage implements IStorage {
   // per-user keys are skipped (ON CONFLICT DO NOTHING) and resolved by the caller as "already present".
   async withImportTx<T>(userId: number, fn: (tx: ImportTx) => Promise<T>): Promise<T> {
     const uid = String(userId);
-    return await db.transaction(async (tx) => fn({
+    return await db.transaction(async (tx) => {
+      await lockImports(tx, userId);
+      return fn({
       async findPlants(ids, keys) {
         const match = [
           ...(ids.length > 0 ? [inArray(plants.id, ids)] : []),
           ...(keys.length > 0 ? [inArray(plants.client_request_id, keys)] : []),
         ];
         if (match.length === 0) return [];
+        // KEY SHARE: a plant matched here cannot be deleted before its entries are inserted.
         return await tx
           .select({ id: plants.id, key: plants.client_request_id, photo_url: plants.photo_url })
           .from(plants)
-          .where(and(eq(plants.user_id, uid), or(...match)));
+          .where(and(eq(plants.user_id, uid), or(...match)))
+          .for("key share");
       },
       async insertPlant(plant) {
         const { created_at, ...values } = plant;
@@ -573,7 +585,8 @@ export class DbStorage implements IStorage {
           .from(plantPhotos)
           .where(and(eq(plantPhotos.user_id, uid), or(inArray(plantPhotos.id, ids), inArray(plantPhotos.import_key, ids))));
       },
-    }));
+      });
+    });
   }
 
   async findImportedPhoto(userId: number, exportId: string): Promise<string | null> {
@@ -585,9 +598,17 @@ export class DbStorage implements IStorage {
     return row?.id ?? null;
   }
 
-  async insertImportedPhoto(plantId: string, userId: number, photo: NewImportedPhoto): Promise<ImportedPhotoResult> {
+  async insertImportedPhoto(plantId: string, userId: number, photo: NewImportedPhoto): Promise<ImportedPhotoResult | null> {
     const uid = String(userId);
-    return await db.transaction(async (tx): Promise<ImportedPhotoResult> => {
+    return await db.transaction(async (tx): Promise<ImportedPhotoResult | null> => {
+      // The import lock keeps the free-entry-key check below race-free against other imports of this user.
+      await lockImports(tx, userId);
+      const [owned] = await tx
+        .select({ id: plants.id })
+        .from(plants)
+        .where(and(eq(plants.id, plantId), eq(plants.user_id, uid)))
+        .for("key share");
+      if (!owned) return null;
       const [row] = await tx
         .insert(plantPhotos)
         .values({

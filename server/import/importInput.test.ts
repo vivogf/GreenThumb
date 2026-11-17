@@ -121,6 +121,23 @@ test("event dates must be YYYY-MM-DD and ISO instants", () => {
   assert.ok(ok.ok);
 });
 
+test("zone offsets outside Postgres' ±15:59 are 400, not a database error", () => {
+  for (const created_at of ["2026-11-01T00:00:00+16:00", "2026-11-01T00:00:00-23:59"]) {
+    bad({ plants: [plant({ events: [event({ created_at })] })] }, /events\[0\]\.created_at/);
+    bad({ plants: [plant({ created_at })] }, /created_at/);
+  }
+  for (const created_at of ["2026-11-01T00:00:00+15:59", "2026-11-01T00:00:00-1500", "2026-11-01T00:00:00+05:30"]) {
+    assert.ok(parseImportRequest({ plants: [plant({ created_at, events: [event({ created_at })] })] }, null).ok, created_at);
+  }
+});
+
+test("a NUL character in a note or caption is 400 (Postgres text cannot hold it)", () => {
+  bad({ plants: [plant({ events: [event({ type: "note", note: "a\u0000b" })] })] }, /note/);
+  const r = parseImportPhoto({ plant_id: randomUUID(), export_id: randomUUID(), photo: JPEG, taken_on: "2026-03-04", caption: "a\u0000b" });
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.match(r.error, /caption/);
+});
+
 test("unknown types are 400; photo entries belong to the photo route", () => {
   bad({ plants: [plant({ events: [event({ type: "harvest" })] })] }, /events\[0\]\.type/);
   bad({ plants: [plant({ events: [event({ type: "photo" })] })] }, /api\/import\/photos/);

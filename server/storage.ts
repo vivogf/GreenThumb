@@ -312,6 +312,8 @@ export class DbStorage implements IStorage {
         .select({ id: plants.id, last_watered_date: plants.last_watered_date })
         .from(plants)
         .where(owned)
+        // Rows are locked in id order in every multi-plant lock (import, water-all, postpone-all), so they cannot deadlock.
+        .orderBy(plants.id)
         .for("update");
       const updated = await tx
         .update(plants)
@@ -477,6 +479,7 @@ export class DbStorage implements IStorage {
         })
         .from(plants)
         .where(and(inArray(plants.id, ids), eq(plants.user_id, uid)))
+        .orderBy(plants.id)
         .for("update");
       // Re-checked under the lock: a concurrent watering made the plant not due, or a concurrent
       // identical call already moved it to `until`.
@@ -551,6 +554,7 @@ export class DbStorage implements IStorage {
           .select({ id: plants.id, key: plants.client_request_id, photo_url: plants.photo_url })
           .from(plants)
           .where(and(eq(plants.user_id, uid), or(...match)))
+          .orderBy(plants.id)
           .for("key share");
       },
       async insertPlant(plant) {

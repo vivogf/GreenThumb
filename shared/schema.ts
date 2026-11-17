@@ -156,8 +156,14 @@ export const careEvents = pgTable("care_events", {
   // (NULL = not asked or no answer).
   postpone_days: integer("postpone_days"),
   soil_moist: boolean("soil_moist"),
+  // export_id of an imported entry (migration 012); unique per user where set, never in API answers.
+  import_key: text("import_key"),
   created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+}, (t) => [
+  uniqueIndex("care_events_user_import_key_key")
+    .on(t.user_id, t.import_key)
+    .where(sql`${t.import_key} IS NOT NULL`),
+]);
 
 export type CareEvent = typeof careEvents.$inferSelect;
 
@@ -170,8 +176,14 @@ export const plantPhotos = pgTable("plant_photos", {
   url: text("url").notNull(),
   taken_on: date("taken_on", { mode: "string" }).notNull(),
   caption: text("caption"),
+  // export_id of an imported photo (migration 012); unique per user where set, never in API answers.
+  import_key: text("import_key"),
   created_at: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
+}, (t) => [
+  uniqueIndex("plant_photos_user_import_key_key")
+    .on(t.user_id, t.import_key)
+    .where(sql`${t.import_key} IS NOT NULL`),
+]);
 
 export type PlantPhoto = typeof plantPhotos.$inferSelect;
 

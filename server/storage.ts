@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { plants, users, apiUsage, careEvents, plantPhotos, userAchievements, pushSubscriptions, expoPushSubscriptions, fcmPushSubscriptions, type Plant, type PushSubscription, type InsertPushSubscription, type ExpoPushSubscription, type FcmPushSubscription } from "@shared/schema";
-import { and, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import type { PlantPatch } from "./plants/plantInput";
 import type { NewPlant, PlantCreateStore } from "./plants/createRoute";
 import { publicUserColumns, type PublicUser } from "./auth/publicUser";
@@ -13,6 +13,7 @@ import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCor
 import { findAppliedPostpone, type PostponeAllPlant, type PostponeAllStore, type PostponeInput, type PostponeResult, type PostponeStore } from "./plants/postpone";
 import type { CareEventRow, DeleteEventResult, JournalStore } from "./journal/eventsRoute";
 import type { NewTimelinePhoto, TimelinePhotoRow, TimelineStore } from "./journal/photosRoute";
+import type { ImportedPhotoResult, ImportStore, ImportTx, NewImportedPhoto } from "./import/importRoute";
 import type { ProgressData, ProgressStore } from "./progress/route";
 import type { AchievementId, StoredAchievement } from "./progress/achievements";
 import { DELETED_USAGE_USER, type ApiUsageKind, type ReserveResult, type UsageCounter, type UsageRef, type UsageReservation, type UsageStore } from "./species/usage";
@@ -56,7 +57,7 @@ export type DeletedAccountPhotos = { photo_urls: string[]; object_keys: string[]
 const client = postgres(process.env.DATABASE_URL!);
 const db = drizzle(client);
 
-export interface IStorage extends UsageStore, UsageCounter, JournalStore, TimelineStore, ProgressStore, PlantCreateStore, PostponeStore<Plant>, PostponeAllStore {
+export interface IStorage extends UsageStore, UsageCounter, JournalStore, TimelineStore, ProgressStore, PlantCreateStore, PostponeStore<Plant>, PostponeAllStore, ImportStore {
   // User methods. Every one selects and returns only publicUserColumns (server/auth/publicUser.ts),
   // and the key methods take hashes only (server/auth/keyQueries.ts).
   /** keyHash = generateRecoveryKey().hash; the key itself never reaches the database. */
@@ -524,6 +525,135 @@ export class DbStorage implements IStorage {
     });
   }
 
+  // ImportStore (server/import/importRoute.ts). Every lookup carries the session user's id; conflicts on the
+  // per-user keys are skipped (ON CONFLICT DO NOTHING) and resolved by the caller as "already present".
+  async withImportTx<T>(userId: number, fn: (tx: ImportTx) => Promise<T>): Promise<T> {
+    const uid = String(userId);
+    return await db.transaction(async (tx) => fn({
+      async findPlants(ids, keys) {
+        const match = [
+          ...(ids.length > 0 ? [inArray(plants.id, ids)] : []),
+          ...(keys.length > 0 ? [inArray(plants.client_request_id, keys)] : []),
+        ];
+        if (match.length === 0) return [];
+        return await tx
+          .select({ id: plants.id, key: plants.client_request_id, photo_url: plants.photo_url })
+          .from(plants)
+          .where(and(eq(plants.user_id, uid), or(...match)));
+      },
+      async insertPlant(plant) {
+        const { created_at, ...values } = plant;
+        const [row] = await tx
+          .insert(plants)
+          // plants.created_at is a timestamp without zone holding UTC wall time.
+          .values({ ...values, ...(created_at ? { created_at: sql`(${created_at}::timestamptz at time zone 'UTC')` } : {}) })
+          .onConflictDoNothing({ target: [plants.user_id, plants.client_request_id], where: sql`client_request_id IS NOT NULL` })
+          .returning({ id: plants.id, photo_url: plants.photo_url });
+        return row ?? null;
+      },
+      async findEvents(ids) {
+        if (ids.length === 0) return [];
+        return await tx
+          .select({ id: careEvents.id, key: careEvents.import_key })
+          .from(careEvents)
+          .where(and(eq(careEvents.user_id, uid), or(inArray(careEvents.id, ids), inArray(careEvents.import_key, ids))));
+      },
+      async insertEvents(rows) {
+        if (rows.length === 0) return [];
+        return await tx
+          .insert(careEvents)
+          .values(rows.map((r) => ({ ...r, created_at: sql`${r.created_at}::timestamptz` })))
+          .onConflictDoNothing({ target: [careEvents.user_id, careEvents.import_key], where: sql`import_key IS NOT NULL` })
+          .returning({ id: careEvents.id, key: careEvents.import_key });
+      },
+      async findPhotos(ids) {
+        if (ids.length === 0) return [];
+        return await tx
+          .select({ id: plantPhotos.id, key: plantPhotos.import_key })
+          .from(plantPhotos)
+          .where(and(eq(plantPhotos.user_id, uid), or(inArray(plantPhotos.id, ids), inArray(plantPhotos.import_key, ids))));
+      },
+    }));
+  }
+
+  async findImportedPhoto(userId: number, exportId: string): Promise<string | null> {
+    const [row] = await db
+      .select({ id: plantPhotos.id })
+      .from(plantPhotos)
+      .where(and(eq(plantPhotos.user_id, String(userId)), or(eq(plantPhotos.id, exportId), eq(plantPhotos.import_key, exportId))))
+      .limit(1);
+    return row?.id ?? null;
+  }
+
+  async insertImportedPhoto(plantId: string, userId: number, photo: NewImportedPhoto): Promise<ImportedPhotoResult> {
+    const uid = String(userId);
+    return await db.transaction(async (tx): Promise<ImportedPhotoResult> => {
+      const [row] = await tx
+        .insert(plantPhotos)
+        .values({
+          plant_id: plantId,
+          user_id: uid,
+          object_key: photo.object_key,
+          url: photo.url,
+          taken_on: photo.taken_on,
+          caption: photo.caption,
+          import_key: photo.import_key,
+          ...(photo.created_at ? { created_at: sql`${photo.created_at}::timestamptz` } : {}),
+        })
+        .onConflictDoNothing({ target: [plantPhotos.user_id, plantPhotos.import_key], where: sql`import_key IS NOT NULL` })
+        .returning(plantPhotoColumns);
+      if (!row) {
+        const [winner] = await tx
+          .select({ id: plantPhotos.id })
+          .from(plantPhotos)
+          .where(and(eq(plantPhotos.user_id, uid), eq(plantPhotos.import_key, photo.import_key)));
+        if (!winner) throw new Error("Imported photo vanished after a key conflict");
+        return { status: "present", id: winner.id };
+      }
+      // The entry keeps its own export id when the account does not use it yet.
+      let eventKey = photo.event?.export_id ?? null;
+      if (eventKey !== null) {
+        const [taken] = await tx
+          .select({ id: careEvents.id })
+          .from(careEvents)
+          .where(and(eq(careEvents.user_id, uid), or(eq(careEvents.id, eventKey), eq(careEvents.import_key, eventKey))));
+        if (taken) eventKey = null;
+      }
+      const eventCreatedAt = photo.event?.created_at ?? photo.created_at;
+      const [event] = await tx
+        .insert(careEvents)
+        .values({
+          plant_id: plantId,
+          user_id: uid,
+          type: "photo",
+          occurred_on: photo.taken_on,
+          photo_id: row.id,
+          import_key: eventKey,
+          ...(eventCreatedAt ? { created_at: sql`${eventCreatedAt}::timestamptz` } : {}),
+        })
+        .returning(careEventColumns);
+      return { status: "added", photo: row, event };
+    });
+  }
+
+  async setImportedCover(plantId: string, userId: number, url: string): Promise<{ status: "added" | "present"; plant: Plant } | null> {
+    const uid = String(userId);
+    return await db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select()
+        .from(plants)
+        .where(and(eq(plants.id, plantId), eq(plants.user_id, uid)))
+        .for("update");
+      if (!locked) return null;
+      if (locked.photo_url) return { status: "present" as const, plant: locked };
+      const [plant] = await tx
+        .update(plants)
+        .set({ photo_url: url })
+        .where(and(eq(plants.id, plantId), eq(plants.user_id, uid)))
+        .returning();
+      return { status: "added" as const, plant };
+    });
+  }
   // ProgressStore. plants.created_at is a timestamp without zone written in the server's UTC session.
   async getProgressData(userId: number): Promise<ProgressData | null> {
     const uid = String(userId);

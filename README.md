@@ -119,6 +119,19 @@ All routes live under the `/api` prefix; unknown routes return `404`. Authentica
 | GET | `/api/push/fcm-subscription` | FCM subscription status | session |
 | POST | `/api/push/test` | Send a test Web Push notification to the current user | session |
 | POST | `/api/push/check-plants` | Cron check: who needs care — send out reminders | `X-API-Key` or session |
+| POST | `/api/import` | Import plants and journal entries from an export file; returns the new ids and the photos still needed (see [Import](#import)) | session |
+| POST | `/api/import/photos` | Import one photo, or the cover of an imported plant | session |
+
+### Import
+
+The app restores an export file in two steps. Both steps are idempotent, so a repeated or interrupted import adds nothing twice.
+
+1. `POST /api/import` with `{plants: [...]}`. Each plant has its `export_id` (the id in the source account), the usual plant fields, optional `snoozed_until` and `created_at`, `cover` (non-null when the export holds a cover), `photos: [{export_id}]` and `events: [{export_id, type, occurred_on, created_at, note?, postpone_days?, soil_moist?}]`. The types are `water`, `fertilize`, `repot`, `prune`, `note` and `postpone`. Photo entries come with their photo (step 2). The answer maps every `export_id` to a server `id` with `status` `added` or `present`, and lists `cover_needed` and `photos_needed` per plant.
+2. `POST /api/import/photos` once per needed photo: `{plant_id, export_id, photo, taken_on, caption?, created_at?, event?: {export_id, created_at}}`. For a needed cover: `{plant_id, photo, cover: true}`. The answer is `201 {status: "added"}` or `200 {status: "present"}`.
+
+An item is already present when the account has a row whose server id equals its `export_id` (restore into the source account) or that an earlier import created from it. A plant deleted after an import is created again. Dates and timestamps are stored as sent; no care entries are inferred from plant dates.
+
+Limits per request (larger requests get 400 with the field path, a body over 12 MB gets 413): 50 plants, 2000 entries, 2000 listed photos; one JPEG or PNG data URL of at most 5 MB per photo request; note up to 1000 characters, caption up to 300. Clients split larger files into several requests. A photo for a plant of another account gets 404 `Plant not found`.
 
 ## Environment variables
 

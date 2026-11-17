@@ -15,6 +15,7 @@ import { createDiagnoseHandler } from "./diagnosis/route";
 import { createDiagnosisProvider } from "./diagnosis/provider";
 import { createStandaloneDiagnoseHandler } from "./diagnosis/standaloneRoute";
 import { createProgressHandler } from "./progress/route";
+import { createImportHandlers } from "./import/importRoute";
 import { createPostponeAllHandler, createPostponeHandler } from "./plants/postpone";
 import { plantsDueForWatering, userToday } from "./care/schedule";
 import { indexReminderData, reminderEligible, reminderFor } from "./push/reminders";
@@ -229,6 +230,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/plants/:id/diagnose", createDiagnoseHandler({ store: storage, provider: () => diagnosisProvider }));
   // Plant-less diagnosis (smart camera): session, input, provider, shared daily limits; stores only the usage count.
   app.post("/api/diagnose", createStandaloneDiagnoseHandler({ store: storage, provider: () => diagnosisProvider }));
+
+  // Import of an export file (server/import/importRoute.ts: shapes, limits, "already present" rule).
+  // Session and plant ownership are checked inside the handlers.
+  const imports = createImportHandlers({ store: storage, userTimezone, photos: photoContext });
+  app.post("/api/import", imports.importData);
+  app.post("/api/import/photos", imports.importPhoto);
 
   // Streak and achievements of the session user; newly met achievements are stored once and never re-locked.
   app.get("/api/progress", createProgressHandler({ store: storage }));

@@ -94,7 +94,7 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   endpoint: text("endpoint").notNull(),
   p256dh: text("p256dh").notNull(),
   auth: text("auth").notNull(),
-  // Two-letter language code for push body localization ("ru" | "en").
+  // App language code (BCP-47, one of server/i18n/languages.ts) for push body localization.
   // Default "ru" preserves behavior for existing rows.
   language: text("language").notNull().default("ru"),
   created_at: timestamp("created_at").defaultNow().notNull(),

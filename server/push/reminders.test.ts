@@ -92,7 +92,7 @@ test("a snoozed plant still counts when fertilizing, repotting or pruning is due
   }
 });
 
-test("language: en only for 'en', otherwise ru", () => {
+test("language: en → en, a missing language → ru", () => {
   const ctx = { ...indexReminderData([user("off")], PLANTS), now: NOW, eligible: () => true };
   assert.equal(reminderFor(CHANNELS.fcm, ctx)?.lang, "en");
   assert.equal(reminderFor({ user_id: 1, language: null }, ctx)?.lang, "ru");

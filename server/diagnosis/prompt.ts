@@ -70,7 +70,24 @@ export function buildStandaloneContext(input: { note: string | null }): string {
   return lines.join("\n");
 }
 
-const LANGUAGE_NAMES: Record<DiagnosisLanguage, string> = { en: "English", ru: "Russian" };
+const LANGUAGE_NAMES: Record<DiagnosisLanguage, string> = {
+  en: "English",
+  ru: "Russian",
+  es: "Spanish",
+  "pt-BR": "Brazilian Portuguese",
+  de: "German",
+  fr: "French",
+  it: "Italian",
+  tr: "Turkish",
+  pl: "Polish",
+  uk: "Ukrainian",
+  id: "Indonesian",
+  ja: "Japanese",
+  ko: "Korean",
+  "zh-Hans": "Simplified Chinese",
+  hi: "Hindi",
+  ar: "Arabic",
+};
 
 const ROLE: Record<DiagnosisSubject, string> = {
   own: "You are a careful houseplant health assistant. Look at the photo and the plant context, and list the most likely causes of the visible problem.",

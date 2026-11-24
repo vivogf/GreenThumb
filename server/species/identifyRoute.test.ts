@@ -120,7 +120,6 @@ test("invalid inputs are 400 with zero upstream calls", async () => {
     "no image signature": { photos: ["data:image/jpeg;base64,AAAA"] },
     "2,621,441 bytes decoded": { photos: [jpegUrl(sizedJpeg(MAX_IDENTIFY_PHOTO_BYTES + 1))] },
     "unknown organ": { photos: [jpegUrl()], organs: ["stem"] },
-    "unsupported lang": { photos: [jpegUrl()], lang: "de" },
   };
   for (const [name, body] of Object.entries(cases)) {
     const r = await post(body);
@@ -152,6 +151,15 @@ test("success maps results and returns remainingToday", async () => {
     remainingToday: 19,
   });
   assert.equal(store.count("2026-10-27", "1", "identify"), 1);
+});
+
+test("lang of the other app languages and unknown codes: 200 with lang=en upstream", async () => {
+  for (const lang of ["de", "pt-BR", "zh-Hans", "ar", "sv", 7]) {
+    fetchCalls = [];
+    const r = await post({ photos: [jpegUrl()], lang });
+    assert.equal(r.status, 200, String(lang));
+    assert.equal(fetchCalls[0].searchParams.get("lang"), "en", String(lang));
+  }
 });
 
 test("lang is forwarded: ru → ru, en → en, missing → en", async () => {

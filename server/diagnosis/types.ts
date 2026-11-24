@@ -1,5 +1,7 @@
-export const DIAGNOSIS_LANGUAGES = ["ru", "en"] as const;
-export type DiagnosisLanguage = (typeof DIAGNOSIS_LANGUAGES)[number];
+import { SUPPORTED_LANGUAGES, type AppLanguage } from "../i18n/languages";
+
+export const DIAGNOSIS_LANGUAGES = SUPPORTED_LANGUAGES;
+export type DiagnosisLanguage = AppLanguage;
 
 export const LIKELIHOODS = ["low", "medium", "high"] as const;
 export type Likelihood = (typeof LIKELIHOODS)[number];

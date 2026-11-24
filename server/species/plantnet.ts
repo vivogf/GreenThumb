@@ -4,6 +4,31 @@ export const PLANTNET_IDENTIFY_URL = "https://my-api.plantnet.org/v2/identify/al
 export const PLANTNET_TIMEOUT_MS = 15_000;
 export const MAX_CANDIDATES = 3;
 
+/**
+ * App language → Pl@ntNet `lang`. Only codes the server already sent before the 16-language change are
+ * mapped: Pl@ntNet `GET /v2/languages` could not be read (host unreachable, HTTP 000 on 2026-11-15,
+ * 2026-11-16 and 2026-11-24), so no other code is confirmed and every other language gets en. Extend this
+ * table only from that endpoint's answer.
+ */
+export const PLANTNET_LANG: Record<IdentifyLang, string> = {
+  en: "en",
+  ru: "ru",
+  es: "en",
+  "pt-BR": "en",
+  de: "en",
+  fr: "en",
+  it: "en",
+  tr: "en",
+  pl: "en",
+  uk: "en",
+  id: "en",
+  ja: "en",
+  ko: "en",
+  "zh-Hans": "en",
+  hi: "en",
+  ar: "en",
+};
+
 export interface SpeciesCandidate {
   scientificName: string;
   commonNames: string[];
@@ -71,7 +96,7 @@ async function callUpstream(
 ): Promise<IdentifyOutcome> {
   const url = new URL(PLANTNET_IDENTIFY_URL);
   url.searchParams.set("api-key", opts.apiKey);
-  url.searchParams.set("lang", lang);
+  url.searchParams.set("lang", PLANTNET_LANG[lang] ?? "en");
   url.searchParams.set("nb-results", String(MAX_CANDIDATES));
   url.searchParams.set("include-related-images", "false");
   const doFetch = opts.fetch ?? fetch;

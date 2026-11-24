@@ -1,6 +1,6 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { identifyWithPlantNet, mapPlantNetResults, PLANTNET_IDENTIFY_URL } from "./plantnet";
+import { identifyWithPlantNet, mapPlantNetResults, PLANTNET_IDENTIFY_URL, PLANTNET_LANG } from "./plantnet";
 import type { IdentifyImage } from "./identifyInput";
 
 const KEY = "changeme-plantnet-key";
@@ -79,5 +79,22 @@ test("a hanging upstream is aborted by the 15 s timeout", async () => {
     assert.equal(seen?.aborted, true);
   } finally {
     mock.timers.reset();
+  }
+});
+
+test("lang sent to Pl@ntNet for each of the 16 app languages: en and ru as is, every other code en", async () => {
+  const expected: Record<string, string> = {
+    en: "en", ru: "ru", es: "en", "pt-BR": "en", de: "en", fr: "en", it: "en", tr: "en", pl: "en", uk: "en",
+    id: "en", ja: "en", ko: "en", "zh-Hans": "en", hi: "en", ar: "en",
+  };
+  assert.deepEqual(PLANTNET_LANG, expected);
+  for (const [code, sent] of Object.entries(expected)) {
+    let seen: URL | null = null;
+    const fakeFetch = (async (url: URL) => {
+      seen = new URL(String(url));
+      return jsonResponse(200, { results: [] });
+    }) as unknown as typeof fetch;
+    await identifyWithPlantNet([IMG], code as keyof typeof PLANTNET_LANG, { apiKey: KEY, fetch: fakeFetch });
+    assert.equal(seen!.searchParams.get("lang"), sent, code);
   }
 });

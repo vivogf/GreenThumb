@@ -1,5 +1,6 @@
 import { parsePhotoDataUrl, type ParsedPhoto } from "../photos/dataUrl";
-import { DIAGNOSIS_LANGUAGES, type DiagnosisLanguage } from "./types";
+import { languageOrEnglish } from "../i18n/languages";
+import type { DiagnosisLanguage } from "./types";
 
 export const MAX_NOTE_CHARS = 500;
 
@@ -13,10 +14,6 @@ export type DiagnoseInput = {
 
 export type ParseResult = { ok: true; data: DiagnoseInput } | { ok: false; error: string };
 
-function isLanguage(value: unknown): value is DiagnosisLanguage {
-  return typeof value === "string" && (DIAGNOSIS_LANGUAGES as readonly string[]).includes(value);
-}
-
 /** Body of POST /api/plants/:id/diagnose: {photo, note?, language} (architecture §2.10, §8.7). */
 export function parseDiagnoseBody(body: unknown): ParseResult {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "Invalid request body" };
@@ -29,14 +26,15 @@ export function parseDiagnoseBody(body: unknown): ParseResult {
     if (Array.from(note).length > MAX_NOTE_CHARS) return { ok: false, error: `note must be at most ${MAX_NOTE_CHARS} characters` };
     cleanNote = note.trim() === "" ? null : note.trim();
   }
-  if (!isLanguage(language)) return { ok: false, error: "language must be \"ru\" or \"en\"" };
+  // A missing language stays a 400 as before; a present but unknown one is answered in English.
+  if (language === undefined || language === null) return { ok: false, error: "language is required" };
   return {
     ok: true,
     data: {
       photo: parsed,
       photoDataUrl: `data:${parsed.mime};base64,${parsed.bytes.toString("base64")}`,
       note: cleanNote,
-      language,
+      language: languageOrEnglish(language),
     },
   };
 }

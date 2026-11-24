@@ -48,13 +48,37 @@ test("rejects every invalid body with an error message", () => {
     ["501 Cyrillic note", { photo: jpeg, note: "ж".repeat(501), language: "ru" }],
     ["numeric note", { photo: jpeg, note: 5, language: "en" }],
     ["missing language", { photo: jpeg }],
-    ["de", { photo: jpeg, language: "de" }],
-    ["RU", { photo: jpeg, language: "RU" }],
-    ["numeric language", { photo: jpeg, language: 123 }],
   ];
   for (const [name, body] of cases) {
     const r = parseDiagnoseBody(body);
     assert.equal(r.ok, false, name);
     if (!r.ok) assert.ok(r.error.length > 0, name);
+  }
+});
+
+const SIXTEEN = ["en", "ru", "es", "pt-BR", "de", "fr", "it", "tr", "pl", "uk", "id", "ja", "ko", "zh-Hans", "hi", "ar"];
+
+test("accepts each of the 16 app languages as sent", () => {
+  for (const language of SIXTEEN) {
+    const r = parseDiagnoseBody({ photo: jpeg, language });
+    assert.equal(r.ok, true, language);
+    if (r.ok) assert.equal(r.data.language, language);
+  }
+});
+
+test("a present but unknown language falls back to en instead of 400", () => {
+  for (const language of ["sv", "xx-YY", "x".repeat(200), 123, ""]) {
+    const r = parseDiagnoseBody({ photo: jpeg, language });
+    assert.equal(r.ok, true, JSON.stringify(language));
+    if (r.ok) assert.equal(r.data.language, "en");
+  }
+  const upper = parseDiagnoseBody({ photo: jpeg, language: "RU" });
+  assert.equal(upper.ok && upper.data.language, "ru");
+});
+
+test("a missing language is still rejected as before", () => {
+  for (const body of [{ photo: jpeg }, { photo: jpeg, language: null }]) {
+    const r = parseDiagnoseBody(body);
+    assert.equal(r.ok, false);
   }
 });

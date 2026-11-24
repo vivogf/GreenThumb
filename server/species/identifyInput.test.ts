@@ -28,8 +28,7 @@ test("pairs organs with photos and pads missing ones with auto", () => {
   assert.deepEqual(r.data.images.map((i) => [i.mime, i.organ]), [["image/jpeg", "leaf"], ["image/png", "flower"], ["image/jpeg", "auto"]]);
 });
 
-test("rejects unsupported lang, unknown organs and too many organs", () => {
-  assert.equal(parseIdentifyBody({ photos: [jpegUrl()], lang: "de" }).ok, false);
+test("rejects unknown organs and too many organs", () => {
   assert.equal(parseIdentifyBody({ photos: [jpegUrl()], organs: ["stem"] }).ok, false);
   assert.equal(parseIdentifyBody({ photos: [jpegUrl()], organs: ["leaf", "leaf"] }).ok, false);
 });
@@ -52,4 +51,22 @@ test("error text never echoes the photo", () => {
   assert.equal(r.ok, false);
   if (r.ok) return;
   assert.ok(!r.error.includes("QUJD"));
+});
+
+const SIXTEEN = ["en", "ru", "es", "pt-BR", "de", "fr", "it", "tr", "pl", "uk", "id", "ja", "ko", "zh-Hans", "hi", "ar"];
+
+test("accepts each of the 16 app languages in lang", () => {
+  for (const lang of SIXTEEN) {
+    const r = parseIdentifyBody({ photos: [jpegUrl()], lang });
+    assert.equal(r.ok, true, lang);
+    if (r.ok) assert.equal(r.data.lang, lang);
+  }
+});
+
+test("a present but unknown lang falls back to en instead of 400", () => {
+  for (const lang of ["sv", "xx-YY", "x".repeat(200), 7, ""]) {
+    const r = parseIdentifyBody({ photos: [jpegUrl()], lang });
+    assert.equal(r.ok, true, JSON.stringify(lang));
+    if (r.ok) assert.equal(r.data.lang, "en");
+  }
 });

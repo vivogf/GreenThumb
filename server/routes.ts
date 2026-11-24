@@ -20,6 +20,7 @@ import { createPostponeAllHandler, createPostponeHandler } from "./plants/postpo
 import { plantsDueForWatering, userToday } from "./care/schedule";
 import { indexReminderData, reminderEligible, reminderFor } from "./push/reminders";
 import { notifTitle, plantCountText } from "./push/text";
+import { subscribeLanguage } from "./i18n/languages";
 import { configureVapid } from "./push/vapid";
 import { registerUserRoutes } from "./auth/userRoutes";
 import webpush from "web-push";
@@ -250,7 +251,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Invalid subscription data" });
       }
 
-      const lang = language === 'en' || language === 'ru' ? language : 'ru';
+      const lang = subscribeLanguage(language);
 
       const subscription = await storage.savePushSubscription({
         user_id: userId,
@@ -296,7 +297,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!expo_push_token || !Expo.isExpoPushToken(expo_push_token)) {
         return res.status(400).json({ error: "Invalid Expo push token" });
       }
-      const lang = language === 'en' || language === 'ru' ? language : 'ru';
+      const lang = subscribeLanguage(language);
       await storage.saveExpoPushSubscription(userId, expo_push_token, lang);
       res.json({ ok: true });
     } catch (error: any) {
@@ -337,7 +338,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (platform !== undefined && platform !== 'android' && platform !== 'ios') {
         return res.status(400).json({ error: "Invalid platform" });
       }
-      const lang = language === 'en' || language === 'ru' ? language : 'ru';
+      const lang = subscribeLanguage(language);
       await storage.saveFcmPushSubscription(userId, fcm_token.trim(), platform ?? 'android', lang);
       res.json({ ok: true });
     } catch (error: any) {

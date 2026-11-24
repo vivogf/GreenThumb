@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { CONTEXT_EVENT_LIMIT, buildDiagnosisContext, buildStandaloneContext, diagnosisInstructions, recentCareEvents } from "./prompt";
 
 const plant = {
@@ -111,5 +112,35 @@ test("instructions for an unknown plant do not assume a houseplant; own-plant in
     assert.match(unknown, /low, medium, high/);
     assert.equal(diagnosisInstructions(language), diagnosisInstructions(language, "own"));
     assert.match(diagnosisInstructions(language), /houseplant/);
+  }
+});
+
+const LANGUAGE_NAMES_EXPECTED: Record<string, string> = {
+  en: "English", ru: "Russian", es: "Spanish", "pt-BR": "Brazilian Portuguese", de: "German", fr: "French",
+  it: "Italian", tr: "Turkish", pl: "Polish", uk: "Ukrainian", id: "Indonesian", ja: "Japanese", ko: "Korean",
+  "zh-Hans": "Simplified Chinese", hi: "Hindi", ar: "Arabic",
+};
+
+test("instructions name the answer language for each of the 16 codes", () => {
+  for (const [code, name] of Object.entries(LANGUAGE_NAMES_EXPECTED)) {
+    for (const subject of ["own", "unknown"] as const) {
+      const text = diagnosisInstructions(code as Parameters<typeof diagnosisInstructions>[0], subject);
+      assert.ok(text.includes(`Write title, explanation, advice and summary in ${name}.`), `${code} ${subject}`);
+    }
+  }
+});
+
+test("pinned: en and ru instructions are byte-identical to the pre-16-language prompt", () => {
+  // sha256 and length of diagnosisInstructions() at PWA commit 68a0263 (before the 16-language change).
+  const pins: Array<[string, "own" | "unknown", number, string]> = [
+    ["en", "own", 976, "7a32bc781bb6d6c608d857b64ae69532fa4bb98c9d1e4f2b00528f7116285af7"],
+    ["en", "unknown", 1053, "9f6fd9f8c21eccf82a0de7cb7a2af8c9b4fcf54233434a443460e17ef1fdc1aa"],
+    ["ru", "own", 976, "23bb842b2fd5d7850c4b8089ceb2fc69f4cae177c223bdcfc70e4cde66ac3510"],
+    ["ru", "unknown", 1053, "3c0cfd9f9c1746b4299d09e41b53faae19a6a2fb2158b708fb52b20202970926"],
+  ];
+  for (const [code, subject, length, sha] of pins) {
+    const text = diagnosisInstructions(code as "en" | "ru", subject);
+    assert.equal(text.length, length, `${code} ${subject}`);
+    assert.equal(createHash("sha256").update(text).digest("hex"), sha, `${code} ${subject}`);
   }
 });

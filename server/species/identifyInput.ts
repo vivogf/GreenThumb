@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { languageOrEnglish, type AppLanguage } from "../i18n/languages";
 
 /** Pl@ntNet organs accepted by POST /api/species/identify (architecture §2.7). */
 export const ORGANS = ["auto", "leaf", "flower", "fruit", "bark"] as const;
 export type Organ = (typeof ORGANS)[number];
-export type IdentifyLang = "ru" | "en";
+/** The app language of the request; plantnet.ts maps it to a Pl@ntNet language. */
+export type IdentifyLang = AppLanguage;
 
 export const MAX_IDENTIFY_PHOTOS = 3;
 /** 2.5 MiB decoded per photo. */
@@ -51,12 +53,12 @@ export function parseIdentifyPhoto(value: unknown): { mime: "image/jpeg" | "imag
 const bodySchema = z.object({
   photos: z.array(z.unknown()).min(1).max(MAX_IDENTIFY_PHOTOS),
   organs: z.array(z.enum(ORGANS)).max(MAX_IDENTIFY_PHOTOS).optional(),
-  lang: z.enum(["ru", "en"]).optional(),
+  lang: z.unknown().optional(),
 });
 
 /**
  * Validates the identify body. Error strings never echo the photo payload.
- * An unsupported `lang` is rejected (400) rather than silently sent as `en`.
+ * A missing `lang` is en; a present but unknown one falls back to en (no 400).
  */
 export function parseIdentifyBody(body: unknown): IdentifyParse {
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
@@ -65,11 +67,11 @@ export function parseIdentifyBody(body: unknown): IdentifyParse {
   const parsed = bodySchema.safeParse(body);
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0];
-    if (field === "lang") return { ok: false, error: "lang: expected ru or en" };
     if (field === "organs") return { ok: false, error: `organs: expected up to one of ${ORGANS.join(", ")} per photo` };
     return { ok: false, error: `photos: expected 1 to ${MAX_IDENTIFY_PHOTOS} JPEG or PNG data URLs` };
   }
-  const { photos, organs = [], lang = "en" } = parsed.data;
+  const { photos, organs = [] } = parsed.data;
+  const lang = parsed.data.lang === undefined ? "en" : languageOrEnglish(parsed.data.lang);
   if (organs.length > photos.length) {
     return { ok: false, error: "organs: more organs than photos" };
   }

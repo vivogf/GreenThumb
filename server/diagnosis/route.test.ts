@@ -144,6 +144,15 @@ const count = (user: number) => usage.count(day(), String(user), "diagnosis");
 /** Paid provider calls of the day, over all users: what the global spend cap reads. */
 const attempts = () => usage.total(day(), "diagnosis_attempt");
 
+test("language: de and zh-Hans reach the provider as sent; sv, RU and 123 answer 200 in en / ru", async () => {
+  const pairs: Array<[unknown, string]> = [["de", "de"], ["zh-Hans", "zh-Hans"], ["sv", "en"], [123, "en"], ["RU", "ru"]];
+  for (const [language, sent] of pairs) {
+    const r = await post(PLANT_A, { ...valid, language });
+    assert.equal(r.status, 200, String(language));
+    assert.equal(providerCalls.at(-1)!.language, sent, String(language));
+  }
+});
+
 test("returns the validated result, sends context and the request data URL, and counts usage", async () => {
   const r = await post(PLANT_A, valid);
   assert.equal(r.status, 200);
@@ -191,9 +200,6 @@ test("invalid input gives 400 with no provider call and no usage", async () => {
     ["501 Cyrillic note", { photo: PHOTO, note: "ж".repeat(501), language: "ru" }],
     ["numeric note", { photo: PHOTO, note: 42, language: "en" }],
     ["missing language", { photo: PHOTO }],
-    ["de", { photo: PHOTO, language: "de" }],
-    ["RU", { photo: PHOTO, language: "RU" }],
-    ["123", { photo: PHOTO, language: 123 }],
   ];
   for (const [name, body] of bodies) {
     const r = await post(PLANT_A, body);

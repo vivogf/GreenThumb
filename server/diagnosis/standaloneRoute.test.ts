@@ -169,9 +169,6 @@ test("POST /api/diagnose: invalid bodies give 400 with the plant route's errors,
     ["501-character note", { photo: PHOTO, note: "ж".repeat(501), language: "ru" }],
     ["numeric note", { photo: PHOTO, note: 42, language: "en" }],
     ["missing language", { photo: PHOTO }],
-    ["de", { photo: PHOTO, language: "de" }],
-    ["RU", { photo: PHOTO, language: "RU" }],
-    ["123", { photo: PHOTO, language: 123 }],
   ];
   for (const [name, body] of bodies) {
     const a = await standalone(body);

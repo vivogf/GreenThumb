@@ -2,6 +2,7 @@
 // POST /api/push/check-plants. Due plants come only from server/care/schedule.ts.
 import { DEFAULT_TIMEZONE } from "@shared/care/userDate";
 import { plantsNeedingCare, userToday, type SchedulePlant, type ScheduleUser } from "../care/schedule";
+import { subscribeLanguage, type AppLanguage } from "../i18n/languages";
 
 export type ReminderUser = ScheduleUser & {
   id: number;
@@ -13,7 +14,7 @@ export type ReminderSub = { user_id: number; language?: string | null };
 
 export type Reminder = {
   userId: number;
-  lang: "ru" | "en";
+  lang: AppLanguage;
   plants: ReminderPlant[];
   /** Distinct plant names, the number shown in the message body. */
   count: number;
@@ -92,7 +93,7 @@ export function reminderFor(sub: ReminderSub, ctx: ReminderContext): Reminder | 
   if (due.length === 0) return null;
   return {
     userId: sub.user_id,
-    lang: sub.language === "en" ? "en" : "ru",
+    lang: subscribeLanguage(sub.language),
     plants: due,
     count: new Set(due.map((p) => p.name)).size,
   };

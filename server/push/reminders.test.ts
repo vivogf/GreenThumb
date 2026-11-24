@@ -98,6 +98,13 @@ test("language: en only for 'en', otherwise ru", () => {
   assert.equal(reminderFor({ user_id: 1, language: null }, ctx)?.lang, "ru");
 });
 
+test("language: the 16 codes are kept, an unknown stored value gets en, a missing one ru", () => {
+  const ctx = { ...indexReminderData([user("off")], PLANTS), now: NOW, eligible: () => true };
+  for (const code of ["de", "pt-BR", "zh-Hans", "ar", "ja"]) assert.equal(reminderFor({ user_id: 1, language: code }, ctx)?.lang, code);
+  assert.equal(reminderFor({ user_id: 1, language: "sv" }, ctx)?.lang, "en");
+  assert.equal(reminderFor({ user_id: 1 }, ctx)?.lang, "ru");
+});
+
 test("nothing due → no reminder; unknown user → no reminder", () => {
   const ctx = { ...indexReminderData([user("off")], [plant("x", {})]), now: NOW, eligible: () => true };
   assert.equal(reminderFor(CHANNELS.web, ctx), null);

@@ -25,6 +25,8 @@ import { configureVapid } from "./push/vapid";
 import { registerUserRoutes } from "./auth/userRoutes";
 import { createLogoutHandler } from "./auth/logout";
 import { isSubscribeSessionGone } from "./push/subscriptionQueries";
+import { isAllowedWebPushEndpoint, sendWebPushIfAllowed } from "./push/endpointAllowlist";
+import { createTestNotificationHandler } from "./push/testNotification";
 import webpush from "web-push";
 import { Expo } from "expo-server-sdk";
 import { getApps, initializeApp, cert, type App } from "firebase-admin/app";
@@ -248,6 +250,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!endpoint || !keys?.p256dh || !keys?.auth) {
         return res.status(400).json({ error: "Invalid subscription data" });
       }
+      if (!isAllowedWebPushEndpoint(endpoint)) {
+        // The SSRF gate (push/endpointAllowlist.ts): only https endpoints on the known
+        // browser push services are stored at all — the cron POSTs to them hourly.
+        return res.status(400).json({ error: "Invalid subscription data" });
+      }
 
       const lang = subscribeLanguage(language);
 
@@ -406,43 +413,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
   });
 
-  // Send test notification
-  app.post("/api/push/test", requireAuth, async (req: Request, res) => {
-    const userId = req.session.userId!;
-    try {
-      const subscription = await storage.getPushSubscriptionByUserId(userId);
-
-      if (!subscription) {
-        return res.status(400).json({ error: "no_subscription" });
-      }
-
-      const pushSubscription = {
-        endpoint: subscription.endpoint,
-        keys: {
-          p256dh: subscription.p256dh,
-          auth: subscription.auth,
-        },
-      };
-
-      await webpush.sendNotification(
-        pushSubscription,
-        JSON.stringify({
-          title: "GreenThumb 💚",
-          body: "Уведомления работают! 🌿",
-        })
-      );
-
-      res.json({ success: true });
-    } catch (error: any) {
-      console.error(`Test notification error for user ${userId}: ${error?.statusCode ?? error?.name ?? "Error"}`);
-      // 410 Gone or 404 = subscription expired/invalid, 401/403 = VAPID mismatch
-      if (error.statusCode === 410 || error.statusCode === 404 || error.statusCode === 401 || error.statusCode === 403) {
-        await storage.deletePushSubscription(userId);
-        return res.status(400).json({ error: "subscription_expired" });
-      }
-      res.status(400).json({ error: error.message });
-    }
-  });
+  // Send test notification — extracted to push/testNotification.ts so the endpoint
+  // allowlist gate is unit-testable with a mocked sender. Behavior unchanged.
+  app.post("/api/push/test", requireAuth, createTestNotificationHandler({
+    store: storage,
+    send: (sub, payload) => webpush.sendNotification(sub, payload),
+    log: (line) => console.error(line),
+  }));
 
   // Check plants and send notifications (protected with API key for cron jobs)
   app.post("/api/push/check-plants", createPushCheckGate(), async (req: Request, res) => {
@@ -473,6 +450,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // before the last_notified_date write below.
       const fcmSendPromises: Promise<void>[] = [];
 
+      // Rows whose endpoint fails the allowlist can only predate the validator: they are
+      // skipped without a request and counted into one aggregated URL-free log line —
+      // never deleted (no data change, webpush-endpoint-allowlist).
+      let skippedInvalidEndpoints = 0;
       for (const subscription of subscriptions) {
         if (expoUserIds.has(subscription.user_id)) continue;
         const reminder = reminderFor(subscription, reminderCtx);
@@ -488,18 +469,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const body = plantCountText(reminder.count, reminder.lang);
 
         try {
-          await webpush.sendNotification(
-            pushSubscription,
-            JSON.stringify({
-              title: notifTitle(reminder.lang),
-              body,
-            }),
-            {
-              TTL: 86400,
-              urgency: 'high',
-              topic: 'plant-care',
-            }
+          const sendResult = await sendWebPushIfAllowed(
+            () =>
+              webpush.sendNotification(
+                pushSubscription,
+                JSON.stringify({
+                  title: notifTitle(reminder.lang),
+                  body,
+                }),
+                {
+                  TTL: 86400,
+                  urgency: 'high',
+                  topic: 'plant-care',
+                }
+              ),
+            subscription.endpoint,
           );
+          if (sendResult === "skipped") {
+            skippedInvalidEndpoints++;
+            continue;
+          }
           notificationsSent.push(`User ${subscription.user_id}: ${body}`);
           notifiedUserIds.add(subscription.user_id);
         } catch (err: any) {
@@ -509,6 +498,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             await storage.deletePushSubscription(subscription.user_id);
           }
         }
+      }
+      if (skippedInvalidEndpoints > 0) {
+        console.error(`Web-push: skipped ${skippedInvalidEndpoints} stored endpoint(s) rejected by the endpoint allowlist`);
       }
 
       // Also send FCM push notifications to KMP app subscribers. Users with

@@ -8,7 +8,7 @@ import { publicUserColumns, type PublicUser } from "./auth/publicUser";
 import { deleteOtherSessionsSql } from "./auth/sessions";
 import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
-import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, lockPushSubscribe } from "./push/subscriptionQueries";
+import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, lockPushLogout, lockPushSubscribe, subscribeSessionGoneError, userHasLiveSession } from "./push/subscriptionQueries";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
 import { findAppliedPostpone, type PostponeAllPlant, type PostponeAllStore, type PostponeInput, type PostponeResult, type PostponeStore } from "./plants/postpone";
@@ -111,6 +111,11 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   getFcmPushSubscriptionByUserId(userId: number): Promise<FcmPushSubscription | null>;
   deleteFcmPushSubscription(userId: number): Promise<void>;
   getAllFcmPushSubscriptions(): Promise<{ user_id: number; fcm_token: string; platform: string; language: string }[]>;
+
+  // Logout cleanup: deletes the caller's fcm and expo push rows in one transaction that
+  // serializes with every subscribe on the shared per-user advisory key (see
+  // push/subscriptionQueries.ts for the race design). Best effort — the caller logs the failure.
+  deletePushRowsForLogout(userId: number): Promise<void>;
 
   // Account deletion (KMP app, Google Play requirement): removes every row
   // that belongs to the user in one transaction, then the user row itself.
@@ -797,9 +802,12 @@ export class DbStorage implements IStorage {
     // Upsert pattern, widened in M9: clear the caller's row AND any other user's row with
     // this exact token — one device token serves one account (see subscriptionQueries.ts).
     // Lock + transaction: overlapping subscribes serialize, so two of them cannot both
-    // survive the delete and duplicate the token.
+    // survive the delete and duplicate the token. The session revalidation inside the
+    // critical section keeps an in-flight subscribe from planting a row after a logout
+    // that already finished — the rollback throws SESSION_GONE, routes answer 401.
     return await db.transaction(async (tx) => {
       await lockPushSubscribe(tx, "expo", userId, token);
+      if (!(await userHasLiveSession(tx, userId))) throw subscribeSessionGoneError();
       await clearExpoRowsForSubscribe(tx, userId, token);
       const [result] = await tx
         .insert(expoPushSubscriptions)
@@ -841,12 +849,24 @@ export class DbStorage implements IStorage {
     // so two of them cannot both survive the delete and duplicate the token.
     return await db.transaction(async (tx) => {
       await lockPushSubscribe(tx, "fcm", userId, token);
+      if (!(await userHasLiveSession(tx, userId))) throw subscribeSessionGoneError();
       await clearFcmRowsForSubscribe(tx, userId, token);
       const [result] = await tx
         .insert(fcmPushSubscriptions)
         .values({ user_id: userId, fcm_token: token, platform, language })
         .returning();
       return result;
+    });
+  }
+
+  async deletePushRowsForLogout(userId: number): Promise<void> {
+    // One transaction, only the shared per-user key: every subscribe critical section is
+    // mutually exclusive with this delete section. The session is already destroyed when
+    // this runs (server/auth/logout.ts), and the lock wait is bounded inside lockPushLogout.
+    await db.transaction(async (tx) => {
+      await lockPushLogout(tx, userId);
+      await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
+      await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
     });
   }
 

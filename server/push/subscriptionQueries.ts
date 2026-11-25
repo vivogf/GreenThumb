@@ -3,38 +3,79 @@ import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { expoPushSubscriptions, fcmPushSubscriptions } from "@shared/schema";
 
 /**
- * The clearing delete that runs before the insert of a (re)subscribe, as builders over `db`,
- * so subscriptionQueries.test.ts can render the exact SQL with drizzle.mock().
+ * The locking and clearing statements behind push subscribe and logout cleanup, as builders
+ * over `db` or a transaction, so subscriptionQueries.test.ts can check the exact shapes with
+ * drizzle.mock(). Race design (server/auth/logout.ts has the logout half):
  *
- * One push token belongs to one device, and one device can serve only one signed-in account.
- * The delete therefore covers two row sets in one statement:
- *  - the caller's own rows (a re-subscribe replaces the old token — the pre-existing upsert);
- *  - ANY user's row already holding this exact token. Without it, when account B subscribes on
- *    a device where account A once subscribed (and A's row survived, e.g. A never logged out),
- *    both rows live on and the device gets BOTH accounts' daily reminders.
+ * A push row and a logout must never cross each other: an in-flight subscribe that started
+ * before the logout must not land its row after the logout finished. Every critical section
+ * therefore serializes on ONE table-independent per-user advisory key — subscribe takes it
+ * first, the logout delete section consists of only it — and the subscribe re-validates the
+ * caller's session inside its section before inserting. Because the logout destroys the
+ * session BEFORE entering its delete section, any subscribe section either ended before it
+ * (the delete then removes the fresh row) or starts after it (the session is already gone,
+ * the revalidation fails, nothing is inserted). No interleaving leaves a row behind.
+ *
+ * The token key stays table-namespaced and serializes same-token subscribes of different
+ * users (the delete+insert of one subscribe is otherwise not atomic, and no unique
+ * constraint may be added without a migration). Lock order is always user key before
+ * token key, so overlapping sections serialize instead of deadlocking.
  */
 type Db = PgDatabase<PgQueryResultHKT, any, any>;
 
-/**
- * The two advisory-lock keys of one subscribe, in the order they must be taken: user key
- * first, token key second. Every caller uses this same order, so overlapping subscribes
- * serialize instead of deadlocking. The keys are inputs to hashtext() — never raw SQL.
- */
+/** One shared per-user key — logout and both subscribe paths serialize on it. */
+export function pushLogoutLockKey(userId: number): string {
+  return `pushsub:u:${userId}`;
+}
+
+/** The two subscribe lock keys in their fixed order: user key first, token key second. */
 export function pushSubscribeLockKeys(table: "fcm" | "expo", userId: number, token: string): [string, string] {
-  return [`pushsub:${table}:u:${userId}`, `pushsub:${table}:t:${token}`];
+  return [pushLogoutLockKey(userId), `pushsub:${table}:t:${token}`];
 }
 
 /**
- * Serializes the clear+insert of one subscribe inside its transaction. A transaction alone
- * is not enough: two concurrent subscribes of the same token can both pass the delete and
- * then insert a row each (no unique constraint exists on the token, and none may be added
- * without a migration). pg_advisory_xact_lock releases automatically at commit/rollback.
- * The user key also serializes a double re-subscribe of one user with two different tokens.
+ * Every lock wait is bounded to 3s: a stuck row holder must not pin a logout or a subscribe.
+ * SET is a utility statement and takes no bind parameters, so the value is a fixed literal —
+ * keep it a constant here, never an interpolation.
+ */
+
+/**
+ * The opening of one subscribe transaction: bounded lock waits, then the user key and the
+ * token key in their fixed order. pg_advisory_xact_lock releases at commit/rollback.
  */
 export async function lockPushSubscribe(tx: Db, table: "fcm" | "expo", userId: number, token: string): Promise<void> {
   const [userKey, tokenKey] = pushSubscribeLockKeys(table, userId, token);
+  await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${userKey}::text))`);
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tokenKey}::text))`);
+}
+
+/** The opening of the logout delete transaction: bounded wait, only the user key. */
+export async function lockPushLogout(tx: Db, userId: number): Promise<void> {
+  await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${pushLogoutLockKey(userId)}::text))`);
+}
+
+/**
+ * The subscribe-side invalidation check: true while the user still has any live session row.
+ * Runs inside the subscribe critical section; when it turns false the subscribe rolls back
+ * instead of planting a row the already-finished logout can no longer reach. The session
+ * table belongs to connect-pg-simple and is outside the drizzle schema (drizzle-kit push
+ * would offer to drop it), so it is addressed with raw SQL — same as the account cascade.
+ */
+export async function userHasLiveSession(tx: Db, userId: number): Promise<boolean> {
+  // postgres-js answers a rows array; through the driver's HKT the type degrades to unknown, hence the cast.
+  const rows = (await tx.execute(sql`SELECT 1 AS one FROM "session" WHERE sess->>'userId' = ${String(userId)} LIMIT 1`)) as unknown[];
+  return rows.length > 0;
+}
+
+/** Sentinel for the rolled-back stale subscribe; routes map it to 401, never a string match. */
+export function subscribeSessionGoneError(): Error {
+  return Object.assign(new Error("the session ended before the subscribe finished"), { code: "SESSION_GONE" });
+}
+
+export function isSubscribeSessionGone(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "SESSION_GONE";
 }
 
 /** FCM table (KMP app): clear the caller's rows and every row holding this token. */

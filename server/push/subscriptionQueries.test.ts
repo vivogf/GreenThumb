@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, pushSubscribeLockKeys } from "./subscriptionQueries";
+import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, isSubscribeSessionGone, pushLogoutLockKey, pushSubscribeLockKeys, subscribeSessionGoneError } from "./subscriptionQueries";
 
 // drizzle.mock() builds the real SQL with no connection, so these check the statements the store sends.
 const db = drizzle.mock();
@@ -43,15 +43,34 @@ test("expo subscribe-clear never narrows to the user alone", () => {
 // the delete and then insert a row each (no unique constraint exists, and the mission
 // forbids a migration), so the device would carry two accounts' reminder rows again.
 
-test("subscribe lock keys come user-first per table (the sequence order IS the deadlock protection)", () => {
+test("subscribe lock keys come user-first (the sequence order IS the deadlock protection)", () => {
   for (const table of ["fcm", "expo"] as const) {
     const keys = pushSubscribeLockKeys(table, 7, "tok-abc");
-    assert.deepEqual(keys, [`pushsub:${table}:u:7`, `pushsub:${table}:t:tok-abc`]);
+    assert.deepEqual(keys, [`pushsub:u:7`, `pushsub:${table}:t:tok-abc`]);
   }
 });
 
-test("subscribe lock keys carry the table namespace, so fcm and expo never serialize against each other", () => {
-  assert.notDeepEqual(pushSubscribeLockKeys("fcm", 7, "tok-abc"), pushSubscribeLockKeys("expo", 7, "tok-abc"));
+test("the user key is table-independent: logout and BOTH subscribe paths serialize on it", () => {
+  // The logout delete section and every subscribe section must be mutually exclusive,
+  // so they share ONE per-user key. Only the token key stays table-namespaced.
+  const [fcmUser] = pushSubscribeLockKeys("fcm", 7, "tok-abc");
+  const [expoUser] = pushSubscribeLockKeys("expo", 7, "tok-abc");
+  assert.equal(fcmUser, expoUser);
+  assert.equal(fcmUser, pushLogoutLockKey(7));
+});
+
+test("token keys keep the table namespace, so an fcm and an expo subscribe never serialize pointlessly", () => {
+  const [, fcmToken] = pushSubscribeLockKeys("fcm", 7, "tok-abc");
+  const [, expoToken] = pushSubscribeLockKeys("expo", 7, "tok-abc");
+  assert.notEqual(fcmToken, expoToken);
+});
+
+test("the revalidation sentinel is a coded error, never a message match", () => {
+  const err = subscribeSessionGoneError();
+  assert.equal((err as { code?: string }).code, "SESSION_GONE");
+  assert.ok(isSubscribeSessionGone(err));
+  assert.ok(!isSubscribeSessionGone(new Error("session gone")));
+  assert.ok(!isSubscribeSessionGone(Object.assign(new Error("x"), { code: "ECONNREFUSED" })));
 });
 
 

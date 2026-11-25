@@ -24,6 +24,7 @@ import { subscribeLanguage } from "./i18n/languages";
 import { configureVapid } from "./push/vapid";
 import { registerUserRoutes } from "./auth/userRoutes";
 import { createLogoutHandler } from "./auth/logout";
+import { isSubscribeSessionGone } from "./push/subscriptionQueries";
 import webpush from "web-push";
 import { Expo } from "expo-server-sdk";
 import { getApps, initializeApp, cert, type App } from "firebase-admin/app";
@@ -297,6 +298,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await storage.saveExpoPushSubscription(userId, expo_push_token, lang);
       res.json({ ok: true });
     } catch (error: any) {
+      if (isSubscribeSessionGone(error)) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
       console.error(`Expo subscribe error for user ${req.session.userId}: ${error?.code ?? error?.name ?? "Error"}`);
       res.status(400).json({ error: error.message });
     }
@@ -338,6 +342,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await storage.saveFcmPushSubscription(userId, fcm_token.trim(), platform ?? 'android', lang);
       res.json({ ok: true });
     } catch (error: any) {
+      if (isSubscribeSessionGone(error)) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
       console.error(`FCM subscribe error for user ${req.session.userId}: ${error?.code ?? error?.name ?? "Error"}`);
       res.status(400).json({ error: error.message });
     }

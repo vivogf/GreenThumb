@@ -8,24 +8,30 @@ import { jsonBodyParser } from "../http";
 import { createLogoutHandler } from "./logout";
 
 // The logout route has no requireAuth: it must answer a signed-in user, a
-// cookieless request and a session without userId the same {success: true},
-// and it must clear the caller's push rows before the session goes, so the
-// device stops getting the signed-out account's reminders.
+// cookieless request and a session without userId the same {success: true}.
+// Order contract: the session is destroyed FIRST, then the caller's push rows go
+// in one store call. Destroy-first is what makes the subscribe-side session
+// revalidation race-safe (see server/push/subscriptionQueries.ts); the response
+// still awaits the delete, so a quick re-login cannot meet a late delete in flight.
 
 type Call = [string, ...unknown[]];
 let calls: Call[];
 let failNext: string | null;
 let logs: string[];
-// When set, the expo delete waits on this promise before executing — a test can hold
+// When set, the push-row delete waits on this promise before executing — a test can hold
 // the delete in flight and prove what the handler does meanwhile.
-let expoGate: Promise<void> | null;
+let deleteGate: Promise<void> | null;
+let failDestroy: boolean;
 const original = { log: console.log, warn: console.warn, error: console.error, info: console.info, debug: console.debug };
 
-// Records the moment express-session destroys the row, so a test can prove
-// the push rows went first.
+// Records the moment express-session destroys the row, so a test can prove the order.
 class RecordingStore extends session.MemoryStore {
   destroy(sid: string, callback?: (err?: unknown) => void) {
     calls.push(["sessionDestroy"]);
+    if (failDestroy) {
+      callback?.(new Error("store down"));
+      return;
+    }
     super.destroy(sid, callback as (err?: unknown) => void);
   }
 }
@@ -35,15 +41,11 @@ function storeError(): Error {
 }
 
 const store = {
-  async deleteFcmPushSubscription(userId: number) {
-    calls.push(["deleteFcm", userId]);
-    if (failNext === "deleteFcm") { failNext = null; throw storeError(); }
-  },
-  async deleteExpoPushSubscription(userId: number) {
-    calls.push(["deleteExpoStart", userId]);
-    if (expoGate) await expoGate;
-    calls.push(["deleteExpo", userId]);
-    if (failNext === "deleteExpo") { failNext = null; throw storeError(); }
+  async deletePushRowsForLogout(userId: number) {
+    calls.push(["deletePushRowsStart", userId]);
+    if (deleteGate) await deleteGate;
+    calls.push(["deletePushRows", userId]);
+    if (failNext === "deletePushRows") { failNext = null; throw storeError(); }
   },
 };
 
@@ -76,7 +78,8 @@ beforeEach(() => {
   calls = [];
   logs = [];
   failNext = null;
-  expoGate = null;
+  deleteGate = null;
+  failDestroy = false;
   const capture = (...args: unknown[]) => { logs.push(args.map((a) => String(a)).join(" ")); };
   console.log = capture; console.warn = capture; console.error = capture; console.info = capture; console.debug = capture;
 });
@@ -108,18 +111,18 @@ function indexOf(name: string): number {
   return calls.findIndex((c) => c[0] === name);
 }
 
-test("logout deletes the caller's fcm and expo rows BEFORE the session is destroyed", async () => {
+test("logout destroys the session BEFORE deleting the push rows, then answers success", async () => {
   const cookie = await loginAs(42);
   calls = [];
   const r = await call("POST", "/api/auth/logout", cookie);
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { success: true });
-  assert.deepEqual(calls.find((c) => c[0] === "deleteFcm"), ["deleteFcm", 42]);
-  assert.deepEqual(calls.find((c) => c[0] === "deleteExpo"), ["deleteExpo", 42]);
+  assert.deepEqual(calls.find((c) => c[0] === "deletePushRows"), ["deletePushRows", 42]);
   const destroyAt = indexOf("sessionDestroy");
+  const deleteAt = indexOf("deletePushRows");
   assert.ok(destroyAt !== -1, "the session row was destroyed");
-  assert.ok(indexOf("deleteFcm") < destroyAt, "fcm delete before destroy");
-  assert.ok(indexOf("deleteExpo") < destroyAt, "expo delete before destroy");
+  assert.ok(deleteAt !== -1, "the push rows were deleted");
+  assert.ok(destroyAt < deleteAt, "destroy precedes the delete — the revalidation ordering depends on it");
   const me = await call("GET", "/test/whoami", cookie);
   assert.equal(me.body.userId, null, "the old cookie no longer carries the user");
 });
@@ -128,79 +131,66 @@ test("logout without any cookie still answers success and touches no push rows",
   const r = await call("POST", "/api/auth/logout");
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { success: true });
-  assert.equal(indexOf("deleteFcm"), -1);
-  assert.equal(indexOf("deleteExpo"), -1);
+  assert.equal(indexOf("deletePushRows"), -1);
 });
 
 test("logout with a session that has no userId touches no push rows", async () => {
-  // A cookie session exists (the login-as route was never hit), so req.session is set but userId is not.
   const r = await call("GET", "/test/whoami");
   assert.equal(r.body.userId, null);
   calls = [];
   const out = await call("POST", "/api/auth/logout", r.cookie);
   assert.equal(out.status, 200);
-  assert.equal(indexOf("deleteFcm"), -1);
-  assert.equal(indexOf("deleteExpo"), -1);
+  assert.equal(indexOf("deletePushRows"), -1);
 });
 
-test("a failing fcm delete neither blocks logout nor skips the expo delete", async () => {
+test("a failing push-row delete neither blocks logout nor stays silent", async () => {
   const cookie = await loginAs(7);
-  failNext = "deleteFcm";
+  failNext = "deletePushRows";
   calls = [];
   const r = await call("POST", "/api/auth/logout", cookie);
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body, { success: true });
-  assert.deepEqual(calls.find((c) => c[0] === "deleteExpo"), ["deleteExpo", 7], "expo delete still attempted");
-  assert.ok(indexOf("sessionDestroy") !== -1, "session still destroyed");
   const me = await call("GET", "/test/whoami", cookie);
-  assert.equal(me.body.userId, null);
+  assert.equal(me.body.userId, null, "session still gone");
   const line = logs.find((l) => l.toLowerCase().includes("logout"));
   assert.ok(line, "the failure was logged with the logout context, not silent");
   assert.ok(line!.includes("ECONNREFUSED"), `the log line carries the error code: ${line}`);
 });
 
-test("a failing expo delete does not block logout either", async () => {
-  const cookie = await loginAs(8);
-  failNext = "deleteExpo";
-  calls = [];
-  const r = await call("POST", "/api/auth/logout", cookie);
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { success: true });
-  assert.ok(indexOf("sessionDestroy") !== -1, "session still destroyed");
-  const me = await call("GET", "/test/whoami", cookie);
-  assert.equal(me.body.userId, null);
-});
-
-test("a fast-failing delete never releases the logout while the slower delete is still in flight", async () => {
-  // Race repro: fcm rejects immediately, expo is held behind a gate. The handler must not
-  // answer — and must not destroy the session — before the expo delete has fully run;
-  // a late delete after the response could erase a subscription created by a quick re-login.
+test("the response waits for an in-flight delete, so a quick re-login cannot meet it later", async () => {
+  // If the response returned while the delete was still running, a fast re-login plus
+  // re-subscribe could be overtaken by that late delete (the round-1 review repro).
   const cookie = await loginAs(77);
-  failNext = "deleteFcm";
   let openGate!: () => void;
-  expoGate = new Promise<void>((resolve) => { openGate = resolve; });
+  deleteGate = new Promise<void>((resolve) => { openGate = resolve; });
   calls = [];
   let answered = false;
   const pending = call("POST", "/api/auth/logout", cookie).then((r) => { answered = true; return r; });
-  // Give the handler every chance to finish early: several macrotask turns with the gate closed.
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
-  assert.equal(answered, false, "logout must wait for the in-flight delete even after the other one failed");
-  assert.equal(indexOf("deleteExpoStart") !== -1, true, "the expo delete was started");
-  assert.equal(indexOf("sessionDestroy"), -1, "the session is not destroyed while a delete is in flight");
+  assert.equal(answered, false, "logout must not answer while the delete is in flight");
+  assert.equal(indexOf("sessionDestroy") !== -1, true, "the session is already destroyed first");
+  assert.equal(indexOf("deletePushRowsStart") !== -1, true, "the delete was started");
   openGate();
   const r = await pending;
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { success: true });
-  assert.ok(indexOf("deleteExpo") < indexOf("sessionDestroy"), "completed expo delete precedes the destroy");
-  assert.ok(indexOf("sessionDestroy") !== -1, "session destroyed in the end");
 });
 
-test("a user with no push rows logs out cleanly (deletes are unconditional, no lookups first)", async () => {
+test("a failing session destroy answers 500 and never reaches the delete", async () => {
+  const cookie = await loginAs(8);
+  failDestroy = true;
+  calls = [];
+  const r = await call("POST", "/api/auth/logout", cookie);
+  assert.equal(r.status, 500);
+  assert.deepEqual(r.body, { error: "Could not log out" });
+  assert.equal(indexOf("deletePushRows"), -1, "no delete when the session survived");
+});
+
+test("the delete is one unconditional store call, no lookups first", async () => {
   const cookie = await loginAs(9);
   calls = [];
   const r = await call("POST", "/api/auth/logout", cookie);
   assert.equal(r.status, 200);
-  // Exactly one call pair per table, both deletes for the user — the handler must not depend on a prior GET.
-  const storeCalls = calls.filter((c) => c[0] !== "sessionDestroy" && c[0] !== "deleteExpoStart").sort();
-  assert.deepEqual(storeCalls, [["deleteExpo", 9], ["deleteFcm", 9]]);
+  const storeCalls = calls.filter((c) => c[0] !== "sessionDestroy" && c[0] !== "deletePushRowsStart");
+  assert.deepEqual(storeCalls, [["deletePushRows", 9]]);
 });

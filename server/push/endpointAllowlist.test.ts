@@ -37,6 +37,37 @@ test("rejects credentials and non-default ports even on real service hosts", () 
   assert.equal(isAllowedWebPushEndpoint("https://fcm.googleapis.com:8443/x"), false);
 });
 
+test("rejects WHATWG/legacy parser-mismatch endpoints (the live round-1 SSRF bypass)", () => {
+  // web-push reparses the stored string with legacy url.parse, so validation is only sound
+  // when BOTH parsers see the same host. new URL percent-decodes the authority, url.parse
+  // does not — the mismatch let https://127.0.0.1%2efcm.googleapis.com/x validate as a
+  // service subdomain while the library dialed 127.0.0.1:443 (both reviewers, live repro).
+  assert.equal(isAllowedWebPushEndpoint("https://127.0.0.1%2efcm.googleapis.com/x"), false);
+  assert.equal(isAllowedWebPushEndpoint("https://evil.example%2efcm.googleapis.com/x"), false);
+  assert.equal(isAllowedWebPushEndpoint("https://169.254.169.254%2efcm.googleapis.com/x"), false);
+  assert.equal(isAllowedWebPushEndpoint("https://%66cm.googleapis.com/x"), false, "percent-encoded letters in the authority");
+  assert.equal(isAllowedWebPushEndpoint("https://127.0.0.1;.fcm.googleapis.com/x"), false, "semicolon authority variant");
+  assert.equal(isAllowedWebPushEndpoint("https://127.0.0.1`.fcm.googleapis.com/x"), false, "backtick authority variant");
+  assert.equal(isAllowedWebPushEndpoint("https://127.0.0.1{.fcm.googleapis.com/x"), false, "brace authority variant");
+  assert.equal(isAllowedWebPushEndpoint("https:\\fcm.googleapis.com\\x"), false, "backslash variant");
+  assert.equal(isAllowedWebPushEndpoint("https:///fcm.googleapis.com/x"), false, "empty authority");
+});
+
+test("rejects non-string input instead of coercing it", () => {
+  assert.equal(isAllowedWebPushEndpoint(["https://fcm.googleapis.com/x"] as any), false);
+  assert.equal(isAllowedWebPushEndpoint({ toString: () => "https://fcm.googleapis.com/x" } as any), false);
+  assert.equal(isAllowedWebPushEndpoint(42 as any), false);
+  assert.equal(isAllowedWebPushEndpoint(null as any), false);
+  assert.equal(isAllowedWebPushEndpoint(undefined as any), false);
+});
+
+test("rejects hostnames that are not strict DNS labels even when both parsers agree", () => {
+  // Underscores, spaces, control characters: never legitimate push-service names.
+  assert.equal(isAllowedWebPushEndpoint("https://fcm_googleapis.com/x"), false, "unknown host anyway — sanity");
+  assert.equal(isAllowedWebPushEndpoint("https://updates.push_services_mozilla.com/x"), false);
+  assert.equal(isAllowedWebPushEndpoint("https://web .push.apple.com/x"), false);
+});
+
 test("accepts real-looking endpoints of every browser push service", () => {
   // Chrome / FCM
   assert.equal(isAllowedWebPushEndpoint("https://fcm.googleapis.com/fcm/send/dGhpcyBpcyBhIHRva2Vu"), true);
@@ -114,9 +145,14 @@ test("the cron send goes through the allowlist seam", () => {
   const cronAt = ROUTES.indexOf('app.post("/api/push/check-plants"');
   assert.notEqual(cronAt, -1);
   const chunk = ROUTES.slice(cronAt, cronAt + 12000);
-  assert.ok(chunk.includes("sendWebPushIfAllowed("), "the cron web send uses the seam");
-  const webSendAt = chunk.indexOf("webpush.sendNotification(");
-  const seamAt = chunk.indexOf("sendWebPushIfAllowed(");
+  // The web pass is delegated to the extracted batch (behavior-tested in webCronBatch.test.ts);
+  // routes.ts itself must not loop over web subscriptions inline anymore.
+  assert.ok(chunk.includes("sendWebReminderBatch("), "the cron web send uses the extracted batch");
+  assert.ok(!chunk.includes("sendWebPushIfAllowed("), "no inline seam bypass in the route");
+  const batch = readFileSync(new URL("./webCronBatch.ts", import.meta.url), "utf8");
+  const webSendAt = batch.indexOf("deps.send(");
+  const seamAt = batch.indexOf("sendWebPushIfAllowed(");
+  assert.notEqual(seamAt, -1, "the batch sends through the seam");
   assert.ok(seamAt < webSendAt, "the seam wraps the raw sender");
 });
 

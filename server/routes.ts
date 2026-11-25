@@ -26,6 +26,7 @@ import { registerUserRoutes } from "./auth/userRoutes";
 import { createLogoutHandler } from "./auth/logout";
 import { isSubscribeSessionGone } from "./push/subscriptionQueries";
 import { isAllowedWebPushEndpoint, sendWebPushIfAllowed } from "./push/endpointAllowlist";
+import { sendWebReminderBatch } from "./push/webCronBatch";
 import { createTestNotificationHandler } from "./push/testNotification";
 import webpush from "web-push";
 import { Expo } from "expo-server-sdk";
@@ -247,7 +248,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userId = req.session.userId!;
       const { endpoint, keys, language } = req.body;
 
-      if (!endpoint || !keys?.p256dh || !keys?.auth) {
+      // Types, not just truthiness: the endpoint string is stored verbatim and later
+      // reparsed by web-push, so a non-string must never reach the validator or the DB.
+      if (typeof endpoint !== "string" || typeof keys?.p256dh !== "string" || typeof keys?.auth !== "string"
+          || !endpoint || !keys.p256dh || !keys.auth) {
         return res.status(400).json({ error: "Invalid subscription data" });
       }
       if (!isAllowedWebPushEndpoint(endpoint)) {
@@ -452,56 +456,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Rows whose endpoint fails the allowlist can only predate the validator: they are
       // skipped without a request and counted into one aggregated URL-free log line —
-      // never deleted (no data change, webpush-endpoint-allowlist).
-      let skippedInvalidEndpoints = 0;
-      for (const subscription of subscriptions) {
-        if (expoUserIds.has(subscription.user_id)) continue;
-        const reminder = reminderFor(subscription, reminderCtx);
-        if (!reminder) continue;
-
-        const pushSubscription = {
-          endpoint: subscription.endpoint,
-          keys: {
-            p256dh: subscription.p256dh,
-            auth: subscription.auth,
-          },
-        };
-        const body = plantCountText(reminder.count, reminder.lang);
-
-        try {
-          const sendResult = await sendWebPushIfAllowed(
-            () =>
-              webpush.sendNotification(
-                pushSubscription,
-                JSON.stringify({
-                  title: notifTitle(reminder.lang),
-                  body,
-                }),
-                {
-                  TTL: 86400,
-                  urgency: 'high',
-                  topic: 'plant-care',
-                }
-              ),
-            subscription.endpoint,
-          );
-          if (sendResult === "skipped") {
-            skippedInvalidEndpoints++;
-            continue;
-          }
-          notificationsSent.push(`User ${subscription.user_id}: ${body}`);
-          notifiedUserIds.add(subscription.user_id);
-        } catch (err: any) {
-          console.error(`Failed to send notification to user ${subscription.user_id}: ${err?.statusCode ?? err?.name ?? "Error"}`);
-          // Remove invalid subscriptions
-          if (err.statusCode === 410) {
-            await storage.deletePushSubscription(subscription.user_id);
-          }
-        }
-      }
-      if (skippedInvalidEndpoints > 0) {
-        console.error(`Web-push: skipped ${skippedInvalidEndpoints} stored endpoint(s) rejected by the endpoint allowlist`);
-      }
+      // never deleted (no data change, webpush-endpoint-allowlist). The pass lives in
+      // server/push/webCronBatch.ts so the skip behavior is executable in tests.
+      const webBatch = await sendWebReminderBatch(subscriptions, expoUserIds, reminderCtx, {
+        send: (pushSubscription, payload, options) =>
+          webpush.sendNotification(pushSubscription as any, payload, options as any),
+        deleteSubscription: (userId) => storage.deletePushSubscription(userId),
+        log: (line) => console.error(line),
+      });
+      notificationsSent.push(...webBatch.sent);
+      for (const id of webBatch.notified) notifiedUserIds.add(id);
 
       // Also send FCM push notifications to KMP app subscribers. Users with
       // BOTH an FCM and an Expo subscription get at most one reminder (FCM

@@ -5,28 +5,27 @@ export const PLANTNET_TIMEOUT_MS = 15_000;
 export const MAX_CANDIDATES = 3;
 
 /**
- * App language → Pl@ntNet `lang`. Only codes the server already sent before the 16-language change are
- * mapped: Pl@ntNet `GET /v2/languages` could not be read (host unreachable, HTTP 000 on 2026-11-15,
- * 2026-11-16 and 2026-11-24), so no other code is confirmed and every other language gets en. Extend this
- * table only from that endpoint's answer.
+ * App language → Pl@ntNet `lang`. Codes come from Pl@ntNet `GET /v2/languages` (answered 2026-11-25 with 52
+ * codes). Pl@ntNet has pt-br and plain zh (Simplified; zh-hant/zh-tw are Traditional). Korean is not in that
+ * list, so ko gets en. Change this table only from that endpoint's answer.
  */
 export const PLANTNET_LANG: Record<IdentifyLang, string> = {
   en: "en",
   ru: "ru",
-  es: "en",
-  "pt-BR": "en",
-  de: "en",
-  fr: "en",
-  it: "en",
-  tr: "en",
-  pl: "en",
-  uk: "en",
-  id: "en",
-  ja: "en",
+  es: "es",
+  "pt-BR": "pt-br",
+  de: "de",
+  fr: "fr",
+  it: "it",
+  tr: "tr",
+  pl: "pl",
+  uk: "uk",
+  id: "id",
+  ja: "ja",
   ko: "en",
-  "zh-Hans": "en",
-  hi: "en",
-  ar: "en",
+  "zh-Hans": "zh",
+  hi: "hi",
+  ar: "ar",
 };
 
 export interface SpeciesCandidate {

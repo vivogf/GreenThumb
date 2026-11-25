@@ -82,19 +82,27 @@ test("a hanging upstream is aborted by the 15 s timeout", async () => {
   }
 });
 
-test("lang sent to Pl@ntNet for each of the 16 app languages: en and ru as is, every other code en", async () => {
-  const expected: Record<string, string> = {
-    en: "en", ru: "ru", es: "en", "pt-BR": "en", de: "en", fr: "en", it: "en", tr: "en", pl: "en", uk: "en",
-    id: "en", ja: "en", ko: "en", "zh-Hans": "en", hi: "en", ar: "en",
-  };
-  assert.deepEqual(PLANTNET_LANG, expected);
-  for (const [code, sent] of Object.entries(expected)) {
+/**
+ * Expected Pl@ntNet `lang` per app language. Pl@ntNet `GET /v2/languages` answered on 2026-11-25 with 52 codes,
+ * among them pt-br and zh (Simplified; zh-hant and zh-tw are Traditional); ko is not in the list, so ko stays en.
+ */
+const EXPECTED_PLANTNET_LANG: Record<string, string> = {
+  en: "en", ru: "ru", es: "es", "pt-BR": "pt-br", de: "de", fr: "fr", it: "it", tr: "tr", pl: "pl", uk: "uk",
+  id: "id", ja: "ja", ko: "en", "zh-Hans": "zh", hi: "hi", ar: "ar",
+};
+
+test("PLANTNET_LANG covers exactly the 16 app languages", () => {
+  assert.deepEqual(Object.keys(PLANTNET_LANG).sort(), Object.keys(EXPECTED_PLANTNET_LANG).sort());
+});
+
+for (const [code, sent] of Object.entries(EXPECTED_PLANTNET_LANG)) {
+  test(`app language ${code} is sent to Pl@ntNet as lang=${sent}`, async () => {
     let seen: URL | null = null;
     const fakeFetch = (async (url: URL) => {
       seen = new URL(String(url));
       return jsonResponse(200, { results: [] });
     }) as unknown as typeof fetch;
     await identifyWithPlantNet([IMG], code as keyof typeof PLANTNET_LANG, { apiKey: KEY, fetch: fakeFetch });
-    assert.equal(seen!.searchParams.get("lang"), sent, code);
-  }
-});
+    assert.equal(seen!.searchParams.get("lang"), sent);
+  });
+}

@@ -153,12 +153,13 @@ test("success maps results and returns remainingToday", async () => {
   assert.equal(store.count("2026-10-27", "1", "identify"), 1);
 });
 
-test("lang of the other app languages and unknown codes: 200 with lang=en upstream", async () => {
-  for (const lang of ["de", "pt-BR", "zh-Hans", "ar", "sv", 7]) {
+test("lang of the other app languages and unknown codes: 200 with the Pl@ntNet code upstream, en when unsupported or unknown", async () => {
+  const pairs: Array<[unknown, string]> = [["de", "de"], ["pt-BR", "pt-br"], ["zh-Hans", "zh"], ["ar", "ar"], ["ko", "en"], ["sv", "en"], [7, "en"]];
+  for (const [lang, expected] of pairs) {
     fetchCalls = [];
     const r = await post({ photos: [jpegUrl()], lang });
     assert.equal(r.status, 200, String(lang));
-    assert.equal(fetchCalls[0].searchParams.get("lang"), "en", String(lang));
+    assert.equal(fetchCalls[0].searchParams.get("lang"), expected, String(lang));
   }
 });
 

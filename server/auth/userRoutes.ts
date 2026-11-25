@@ -67,8 +67,10 @@ export function registerUserRoutes(app: Express, deps: UserRoutesDeps): void {
         // express-session would re-save the modified session at end-of-response.
         try {
           await destroySessionNow(req);
-        } catch {
-          // best effort — the compensation above is the primary cleanup
+        } catch (destroyError) {
+          // best effort — but a lost-ack write plus a failed destroy leaves a live cookie,
+          // so unlike the compensation this must never be silent
+          logError("Create anonymous user session destroy error", destroyError);
         }
         throw saveError;
       }

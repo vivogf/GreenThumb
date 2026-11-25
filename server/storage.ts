@@ -117,10 +117,13 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   deleteFcmPushSubscription(userId: number): Promise<void>;
   getAllFcmPushSubscriptions(): Promise<{ user_id: number; fcm_token: string; platform: string; language: string }[]>;
 
-  // Logout cleanup: deletes the caller's web, expo and fcm push rows in one transaction
-  // that serializes with every subscribe on the shared per-user advisory key (see
-  // push/subscriptionQueries.ts for the race design). Best effort — the caller logs the failure.
-  deletePushRowsForLogout(userId: number): Promise<void>;
+  // Logout cleanup, scoped by client kind (the rows are user-scoped with no device
+  // dimension, so wiping all of them on every logout would kill push on the account's
+  // OTHER still-signed-in devices): "web" deletes only the browser rows, "apps" only the
+  // expo+fcm rows. One transaction that serializes with every subscribe on the shared
+  // per-user advisory key (see push/subscriptionQueries.ts for the race design).
+  // Best effort — the caller logs the failure.
+  deletePushRowsForLogout(userId: number, scope: "web" | "apps"): Promise<void>;
 
   // Account deletion (KMP app, Google Play requirement): removes every row
   // that belongs to the user in one transaction, then the user row itself.
@@ -871,7 +874,7 @@ export class DbStorage implements IStorage {
     });
   }
 
-  async deletePushRowsForLogout(userId: number): Promise<void> {
+  async deletePushRowsForLogout(userId: number, scope: "web" | "apps"): Promise<void> {
     // One transaction, only the shared per-user key: every subscribe critical section is
     // mutually exclusive with this delete section. The session is already destroyed when
     // this runs (server/auth/logout.ts), and the lock wait is bounded inside lockPushLogout.
@@ -888,9 +891,12 @@ export class DbStorage implements IStorage {
     await retryOnLockContention(() =>
       db.transaction(async (tx) => {
         await lockPushLogout(tx, userId);
-        await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.user_id, userId));
-        await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
-        await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
+        if (scope === "web") {
+          await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.user_id, userId));
+        } else {
+          await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
+          await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
+        }
       }));
   }
 

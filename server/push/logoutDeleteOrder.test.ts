@@ -63,3 +63,49 @@ test("deleteAccountCascade takes the shared per-user push advisory lock before d
   const firstDeleteAt = body.indexOf("tx.delete(");
   assert.ok(lockAt < firstDeleteAt, "the lock precedes every delete in the cascade");
 });
+
+// The web subscribe critical-section wiring, pinned at the source like the delete orders
+// above: the four steps in their one safe order, and the route's SESSION_GONE mapping.
+// Round-7 scrutiny minor — the SQL shapes were pinned but the wiring itself was not.
+
+test("savePushSubscription (web) runs lock, sid revalidation, OR clear, insert — in that order", () => {
+  const body = methodBody("savePushSubscription");
+  const lockAt = body.indexOf('lockPushSubscribe(tx, "web"');
+  const revalidateAt = body.indexOf("callerSessionAlive(tx");
+  const clearAt = body.indexOf("clearWebRowsForSubscribe(tx");
+  const insertAt = body.indexOf(".insert(pushSubscriptions)");
+  assert.ok(lockAt !== -1, "the web advisory locks open the transaction");
+  assert.ok(revalidateAt !== -1, "the sid-exact revalidation is inside the section");
+  assert.ok(clearAt !== -1, "the OR clear runs before the insert");
+  assert.ok(insertAt !== -1, "the insert is inside the transaction");
+  assert.ok(lockAt < revalidateAt && revalidateAt < clearAt && clearAt < insertAt, "the one safe order");
+});
+
+test("the mobile saves use the same critical-section order as the web save", () => {
+  for (const [method, table, clear] of [
+    ["saveExpoPushSubscription", "expo", "clearExpoRowsForSubscribe(tx"],
+    ["saveFcmPushSubscription", "fcm", "clearFcmRowsForSubscribe(tx"],
+  ] as const) {
+    const body = methodBody(method);
+    const lockAt = body.indexOf(`lockPushSubscribe(tx, "${table}"`);
+    const revalidateAt = body.indexOf("callerSessionAlive(tx");
+    const clearAt = body.indexOf(clear);
+    const insertAt = body.indexOf(".insert(");
+    assert.ok(lockAt !== -1 && revalidateAt !== -1 && clearAt !== -1 && insertAt !== -1, `${method}: all four steps present`);
+    assert.ok(lockAt < revalidateAt && revalidateAt < clearAt && clearAt < insertAt, `${method}: the one safe order`);
+  }
+});
+
+test("all three subscribe routes pass req.sessionID and map SESSION_GONE to 401", () => {
+  const routes = readFileSync(join(import.meta.dirname, "..", "routes.ts"), "utf8");
+  const posts = routes.split('app.post("/api/push/subscribe');
+  // split yields a chunk per subscribe route (web is the bare "/subscribe" path)
+  const routeChunks = posts.slice(1);
+  assert.equal(routeChunks.length, 3, "web, expo and fcm subscribe routes");
+  for (const chunk of routeChunks) {
+    const body = chunk.slice(0, chunk.indexOf('app.delete(') === -1 ? 4000 : chunk.indexOf('app.delete('));
+    assert.ok(body.includes("req.sessionID"), "the route passes the caller's sid");
+    assert.ok(body.includes("isSubscribeSessionGone(error)"), "SESSION_GONE is mapped");
+    assert.ok(/401\)/.test(body) || body.includes("401"), "to 401");
+  }
+});

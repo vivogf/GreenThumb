@@ -41,10 +41,10 @@ function storeError(): Error {
 }
 
 const store = {
-  async deletePushRowsForLogout(userId: number) {
+  async deletePushRowsForLogout(userId: number, scope: "web" | "apps") {
     calls.push(["deletePushRowsStart", userId]);
     if (deleteGate) await deleteGate;
-    calls.push(["deletePushRows", userId]);
+    calls.push(["deletePushRows", userId, scope]);
     if (failNext === "deletePushRows") { failNext = null; throw storeError(); }
   },
 };
@@ -88,10 +88,10 @@ afterEach(() => {
   Object.assign(console, original);
 });
 
-async function call(method: string, path: string, cookie?: string | null) {
+async function call(method: string, path: string, cookie?: string | null, body?: unknown) {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (cookie) headers.cookie = cookie;
-  const res = await fetch(`${base}${path}`, { method, headers });
+  const res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const setCookie = res.headers.get("set-cookie");
   return {
     status: res.status,
@@ -117,7 +117,7 @@ test("logout destroys the session BEFORE deleting the push rows, then answers su
   const r = await call("POST", "/api/auth/logout", cookie);
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { success: true });
-  assert.deepEqual(calls.find((c) => c[0] === "deletePushRows"), ["deletePushRows", 42]);
+  assert.deepEqual(calls.find((c) => c[0] === "deletePushRows"), ["deletePushRows", 42, "apps"]);
   const destroyAt = indexOf("sessionDestroy");
   const deleteAt = indexOf("deletePushRows");
   assert.ok(destroyAt !== -1, "the session row was destroyed");
@@ -125,6 +125,27 @@ test("logout destroys the session BEFORE deleting the push rows, then answers su
   assert.ok(destroyAt < deleteAt, "destroy precedes the delete — the revalidation ordering depends on it");
   const me = await call("GET", "/test/whoami", cookie);
   assert.equal(me.body.userId, null, "the old cookie no longer carries the user");
+});
+
+test("a logout carrying the web client marker scopes the delete to web rows", async () => {
+  // The browser shell ships with the server and sends {"client":"web"} — a browser sign-out
+  // must not kill the expo/fcm rows of the same account's still-signed-in phone (and vice
+  // versa for unmarked app logouts), because the rows cannot tell devices apart.
+  const cookie = await loginAs(43);
+  calls = [];
+  const r = await call("POST", "/api/auth/logout", cookie, { client: "web" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(calls.find((c) => c[0] === "deletePushRows"), ["deletePushRows", 43, "web"]);
+});
+
+test("a logout without the marker is an apps logout, whatever else the body holds", async () => {
+  for (const body of [undefined, {}, { client: "apps" }, { client: "webb" }, { client: 1 }, []]) {
+    const cookie = await loginAs(44);
+    calls = [];
+    const r = await call("POST", "/api/auth/logout", cookie, body);
+    assert.equal(r.status, 200);
+    assert.deepEqual(calls.find((c) => c[0] === "deletePushRows"), ["deletePushRows", 44, "apps"], `body ${JSON.stringify(body)}`);
+  }
 });
 
 test("logout without any cookie still answers success and touches no push rows", async () => {
@@ -192,5 +213,5 @@ test("the delete is one unconditional store call, no lookups first", async () =>
   const r = await call("POST", "/api/auth/logout", cookie);
   assert.equal(r.status, 200);
   const storeCalls = calls.filter((c) => c[0] !== "sessionDestroy" && c[0] !== "deletePushRowsStart");
-  assert.deepEqual(storeCalls, [["deletePushRows", 9]]);
+  assert.deepEqual(storeCalls, [["deletePushRows", 9, "apps"]]);
 });

@@ -100,6 +100,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        // The web marker scopes the server-side push cleanup to the browser rows only —
+        // without it the sign-out would also kill the expo/fcm rows of the same account's
+        // still-signed-in phone (the rows carry no device dimension, see server/auth/logout.ts).
+        body: JSON.stringify({ client: 'web' }),
       });
     } catch (error) {
       console.error('Logout error:', error);

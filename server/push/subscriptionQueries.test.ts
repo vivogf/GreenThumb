@@ -112,5 +112,3 @@ test("the revalidation sentinel is a coded error, never a message match", () => 
   assert.ok(!isSubscribeSessionGone(new Error("session gone")));
   assert.ok(!isSubscribeSessionGone(Object.assign(new Error("x"), { code: "ECONNREFUSED" })));
 });
-
-

@@ -40,13 +40,18 @@ test("deletePushRowsForLogout uses the same expo-before-fcm order as the cascade
   assert.deepEqual(orderIn(methodBody("deletePushRowsForLogout")), ["expoPushSubscriptions", "fcmPushSubscriptions"]);
 });
 
-test("deletePushRowsForLogout retries bounded times on lock contention and never on other errors", () => {
-  // A 55P03/40P01 from the bounded lock wait must not lose the cleanup silently (round-4
-  // minor): the delete is retried, but only for lock-contention codes and with an attempt cap.
-  const body = methodBody("deletePushRowsForLogout");
-  assert.ok(body.includes('"55P03"'), "retries the lock-timeout SQLSTATE");
-  assert.ok(body.includes('"40P01"'), "retries the deadlock SQLSTATE");
-  assert.ok(/attempt\s*>=\s*3/.test(body), "the retry is bounded");
+test("deleteAccountCascade locks the users row before deleting session rows", () => {
+  // One global row-lock order with commitPendingRecoveryKey (users row first, then session
+  // rows). Without it a concurrent account deletion + recovery-key commit deadlocked (40P01,
+  // real round-5 adversarial repro). The retry behavior itself is unit-tested for real in
+  // push/lockRetry.test.ts.
+  const body = methodBody("deleteAccountCascade");
+  const userLockAt = body.indexOf("FOR UPDATE");
+  assert.notEqual(userLockAt, -1, "the cascade locks the users row up front");
+  assert.ok(/SELECT id FROM users WHERE id[\s\S]{0,80}FOR UPDATE/.test(body.slice(Math.max(0, userLockAt - 120), userLockAt + 12)), "the lock is on the users row");
+  const sessionDeleteAt = body.indexOf('DELETE FROM "session"');
+  assert.notEqual(sessionDeleteAt, -1);
+  assert.ok(userLockAt < sessionDeleteAt, "the users-row lock precedes the session rows delete");
 });
 
 test("deleteAccountCascade takes the shared per-user push advisory lock before deleting rows", () => {

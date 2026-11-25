@@ -27,8 +27,14 @@ type Row = {
 // production timing where the session row write is slower than the response (a plain
 // MemoryStore writes synchronously, so the race never appears without the gate).
 let writeGate: Promise<void> | null = null;
+let failNextWrite = false;
 class GatingStore extends session.MemoryStore {
   set(sid: string, sess: any, callback?: (err?: unknown) => void) {
+    if (failNextWrite) {
+      failNextWrite = false;
+      callback?.(new Error("injected session store failure"));
+      return;
+    }
     if (writeGate) {
       writeGate.then(() => super.set(sid, sess, callback as (err?: unknown) => void));
       return;
@@ -133,6 +139,12 @@ const store = {
     if (row) row.timezone = timezone;
     return row ? { ...row } : null;
   },
+  async deleteAccountCascade(userId: number) {
+    check("deleteAccountCascade");
+    const at = rows.findIndex((r) => r.id === userId);
+    if (at !== -1) rows.splice(at, 1);
+    return { photo_urls: [], object_keys: [] };
+  },
   async updateUserNotificationTime(userId: number, notificationTime: string) {
     check("updateUserNotificationTime");
     const row = rows.find((r) => r.id === userId);
@@ -178,6 +190,7 @@ beforeEach(() => {
   hooks = {};
   storeArgs = [];
   writeGate = null;
+  failNextWrite = false;
   const capture = (...args: unknown[]) => { logs.push(args.map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : typeof a === "string" ? a : JSON.stringify(a))).join(" ")); };
   console.log = capture; console.warn = capture; console.error = capture; console.info = capture; console.debug = capture;
 });
@@ -245,38 +258,66 @@ test("T3/T4/T7: create answers the public user plus the new key once, with no-st
   assertStoreNeverSawKey([key]);
 });
 
-test("create-anonymous answers only after the session row is written (no resurrection window)", async () => {
-  // express-session otherwise writes the row at end-of-response: an immediate logout can then
-  // no-op while the delayed write resurrects the session, and an immediate subscribe finds no
-  // row to revalidate against. The response must wait for the write.
+// fetch() resolves as soon as response HEADERS arrive, before the body — and express-session
+// flushes headers before its end-of-response write completes. So header timing is the one
+// observable that distinguishes "the session row is durable before the response" (the fix)
+// from "the write merely delays body completion" (the old behavior). Measuring the completed
+// body instead passes vacuously on both — the round-5 scrutiny major.
+function rawPost(path: string, body: unknown) {
+  return fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+test("create-anonymous sends no response headers before the session row is written", async () => {
   let openGate!: () => void;
   writeGate = new Promise<void>((resolve) => { openGate = resolve; });
-  let answered = false;
-  const pending = call("POST", "/api/auth/create-anonymous", { name: "Gated" }).then((r) => { answered = true; return r; });
+  let headersSeen = false;
+  const pending = rawPost("/api/auth/create-anonymous", { name: "Gated" }).then((res) => { headersSeen = true; return res; });
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
-  assert.equal(answered, false, "the create response must wait for the session write");
+  assert.equal(headersSeen, false, "no response byte before the session write completes");
   writeGate = null;
   openGate();
-  const r = await pending;
-  assert.equal(r.status, 200);
-  const me = await call("GET", "/api/auth/me", undefined, r.cookie);
+  const res = await pending;
+  assert.equal(res.status, 200);
+  const setCookie = res.headers.get("set-cookie");
+  const cookie = setCookie ? setCookie.split(";")[0] : null;
+  await res.json();
+  const me = await call("GET", "/api/auth/me", undefined, cookie);
   assert.equal(me.status, 200, "the fresh session is usable the moment the response lands");
 });
 
-test("login-recovery answers only after the session row is written", async () => {
+test("login-recovery sends no response headers before the session row is written", async () => {
   const { key } = await createUser();
   let openGate!: () => void;
   writeGate = new Promise<void>((resolve) => { openGate = resolve; });
-  let answered = false;
-  const pending = call("POST", "/api/auth/login-recovery", { recoveryKey: key }).then((r) => { answered = true; return r; });
+  let headersSeen = false;
+  const pending = rawPost("/api/auth/login-recovery", { recoveryKey: key }).then((res) => { headersSeen = true; return res; });
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
-  assert.equal(answered, false, "the login response must wait for the session write");
+  assert.equal(headersSeen, false, "no response byte before the session write completes");
   writeGate = null;
   openGate();
-  const r = await pending;
-  assert.equal(r.status, 200);
-  const me = await call("GET", "/api/auth/me", undefined, r.cookie);
+  const res = await pending;
+  assert.equal(res.status, 200);
+  const setCookie = res.headers.get("set-cookie");
+  const cookie = setCookie ? setCookie.split(";")[0] : null;
+  await res.json();
+  const me = await call("GET", "/api/auth/me", undefined, cookie);
   assert.equal(me.status, 200);
+});
+
+test("a failed session write after create compensates: 500, no key disclosed, the row is removed", async () => {
+  // The client never sees the recovery key, so keeping the committed user row would orphan
+  // the account forever (round-5 minor). The create must clean up after itself.
+  failNextWrite = true;
+  const r = await call("POST", "/api/auth/create-anonymous", { name: "Doomed" });
+  assert.equal(r.status, 500);
+  assert.equal(r.body.recovery_key, undefined, "no key in an error response");
+  assert.equal(r.body.user, undefined);
+  assert.equal(rows.length, 0, "the compensated create leaves no orphaned user row");
+  assert.ok(calls.includes("deleteAccountCascade"), "the compensation ran");
 });
 
 test("T3/T4: /me, login, timezone, notification time and season mode carry neither key nor hash", async () => {

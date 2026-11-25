@@ -9,6 +9,7 @@ import { deleteOtherSessionsSql } from "./auth/sessions";
 import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
 import { callerSessionAlive, clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, lockPushLogout, lockPushSubscribe, subscribeSessionGoneError } from "./push/subscriptionQueries";
+import { retryOnLockContention } from "./push/lockRetry";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
 import { findAppliedPostpone, type PostponeAllPlant, type PostponeAllStore, type PostponeInput, type PostponeResult, type PostponeStore } from "./plants/postpone";
@@ -872,22 +873,12 @@ export class DbStorage implements IStorage {
     // with 55P03 after 3s — retrying is safe because the section never partially applies
     // and the rows it removes cannot legitimately reappear: the caller's session is gone,
     // so no subscribe can pass its revalidation for this user. Bounded: 3 attempts.
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await db.transaction(async (tx) => {
-          await lockPushLogout(tx, userId);
-          await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
-          await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
-        });
-        return;
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        // 55P03 lock_not_available (lock_timeout), 40P01 deadlock_detected — worth another
-        // bounded attempt; anything else (connection loss, schema) retrying will not fix.
-        if ((code !== "55P03" && code !== "40P01") || attempt >= 3) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
-      }
-    }
+    await retryOnLockContention(() =>
+      db.transaction(async (tx) => {
+        await lockPushLogout(tx, userId);
+        await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
+        await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
+      }));
   }
 
   async getFcmPushSubscriptionByUserId(userId: number): Promise<FcmPushSubscription | null> {
@@ -999,6 +990,12 @@ export class DbStorage implements IStorage {
       // With the lock the subscribe either ends first (this delete removes its row) or fails
       // its revalidation afterwards (the sessions are gone).
       await lockPushLogout(tx, userId);
+      // The users row lock SECOND, before touching any other table — one global row-lock
+      // order with commitPendingRecoveryKey, which locks the users row (UPDATE) first and
+      // then deletes session rows. Without this the cascade locked session rows before the
+      // users row and a concurrent recovery-key commit deadlocked with it (40P01, real
+      // round-5 adversarial repro). The row itself is still deleted at the end.
+      await tx.execute(sql`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`);
       // Fold the user's provider usage into '__deleted__' so daily limits never drop (architecture §2.12).
       await tx.execute(sql`
         INSERT INTO api_usage (day, user_id, kind, count)

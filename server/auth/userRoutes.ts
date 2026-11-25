@@ -16,6 +16,8 @@ export interface UserRoutesStore extends LoginRecoveryStore {
   updateUserTimezone(userId: number, timezone: string): Promise<PublicUser | null>;
   updateUserNotificationTime(userId: number, notificationTime: string): Promise<PublicUser | null>;
   updateUserSeasonMode(userId: number, seasonMode: SeasonMode): Promise<PublicUser | null>;
+  /** Compensation for a create whose session write failed — the key was never disclosed. */
+  deleteAccountCascade(userId: number): Promise<unknown>;
 }
 
 export type UserRoutesDeps = { store: UserRoutesStore; requireAuth: RequestHandler; log?: (line: string) => void };
@@ -49,7 +51,19 @@ export function registerUserRoutes(app: Express, deps: UserRoutesDeps): void {
       req.session.userId = user.id;
       // Durable before the first response byte — otherwise a fast client can logout into
       // a missing row (the session then "resurrects") or subscribe into a spurious 401.
-      await saveSessionNow(req);
+      try {
+        await saveSessionNow(req);
+      } catch (saveError) {
+        // The client never receives the key, so the committed row would be permanently
+        // inaccessible — compensate best-effort. A failed compensation leaves an empty
+        // orphaned row (acceptable debris; the original error is what gets logged).
+        try {
+          await deps.store.deleteAccountCascade(user.id);
+        } catch {
+          // best effort only
+        }
+        throw saveError;
+      }
 
       sendNewKey(res, user, recoveryKey.key);
     } catch (error) {

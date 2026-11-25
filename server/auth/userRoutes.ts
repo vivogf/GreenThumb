@@ -1,6 +1,7 @@
 import type { Express, Request, RequestHandler, Response } from "express";
 import type { SeasonMode } from "@shared/season/rule";
 import { createLoginRecoveryHandler, normalizeRecoveryKey, type LoginRecoveryStore } from "./loginRecovery";
+import { saveSessionNow } from "./saveSession";
 import { parseSeasonModeBody } from "./seasonMode";
 import { toPublicUser, type PublicUser } from "./publicUser";
 import { generateRecoveryKey, hashRecoveryKey } from "./recoveryKey";
@@ -46,6 +47,9 @@ export function registerUserRoutes(app: Express, deps: UserRoutesDeps): void {
       const user = await deps.store.createAnonymousUser(name, recoveryKey.hash);
 
       req.session.userId = user.id;
+      // Durable before the first response byte — otherwise a fast client can logout into
+      // a missing row (the session then "resurrects") or subscribe into a spurious 401.
+      await saveSessionNow(req);
 
       sendNewKey(res, user, recoveryKey.key);
     } catch (error) {

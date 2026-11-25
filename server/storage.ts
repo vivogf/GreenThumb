@@ -868,11 +868,26 @@ export class DbStorage implements IStorage {
     // Table order expo before fcm — ONE global order with deleteAccountCascade (which
     // takes the same row locks in that order), or a concurrent logout + account deletion
     // can deadlock on the two tables; pinned by push/logoutDeleteOrder.test.ts.
-    await db.transaction(async (tx) => {
-      await lockPushLogout(tx, userId);
-      await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
-      await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
-    });
+    // Lock contention (a concurrent cascade or subscribe holding the key) fails the wait
+    // with 55P03 after 3s — retrying is safe because the section never partially applies
+    // and the rows it removes cannot legitimately reappear: the caller's session is gone,
+    // so no subscribe can pass its revalidation for this user. Bounded: 3 attempts.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await db.transaction(async (tx) => {
+          await lockPushLogout(tx, userId);
+          await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
+          await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
+        });
+        return;
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        // 55P03 lock_not_available (lock_timeout), 40P01 deadlock_detected — worth another
+        // bounded attempt; anything else (connection loss, schema) retrying will not fix.
+        if ((code !== "55P03" && code !== "40P01") || attempt >= 3) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+      }
+    }
   }
 
   async getFcmPushSubscriptionByUserId(userId: number): Promise<FcmPushSubscription | null> {
@@ -978,6 +993,12 @@ export class DbStorage implements IStorage {
 
   async deleteAccountCascade(userId: number): Promise<DeletedAccountPhotos> {
     return await db.transaction(async (tx) => {
+      // The shared per-user push advisory key first: a subscribe in flight when the cascade
+      // starts must serialize with it — otherwise the revalidation passes before the delete
+      // and the insert lands after it, leaving a push row behind a deleted user (no FK).
+      // With the lock the subscribe either ends first (this delete removes its row) or fails
+      // its revalidation afterwards (the sessions are gone).
+      await lockPushLogout(tx, userId);
       // Fold the user's provider usage into '__deleted__' so daily limits never drop (architecture §2.12).
       await tx.execute(sql`
         INSERT INTO api_usage (day, user_id, kind, count)

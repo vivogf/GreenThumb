@@ -39,3 +39,22 @@ test("deleteAccountCascade deletes push rows expo-before-fcm (the established or
 test("deletePushRowsForLogout uses the same expo-before-fcm order as the cascade", () => {
   assert.deepEqual(orderIn(methodBody("deletePushRowsForLogout")), ["expoPushSubscriptions", "fcmPushSubscriptions"]);
 });
+
+test("deletePushRowsForLogout retries bounded times on lock contention and never on other errors", () => {
+  // A 55P03/40P01 from the bounded lock wait must not lose the cleanup silently (round-4
+  // minor): the delete is retried, but only for lock-contention codes and with an attempt cap.
+  const body = methodBody("deletePushRowsForLogout");
+  assert.ok(body.includes('"55P03"'), "retries the lock-timeout SQLSTATE");
+  assert.ok(body.includes('"40P01"'), "retries the deadlock SQLSTATE");
+  assert.ok(/attempt\s*>=\s*3/.test(body), "the retry is bounded");
+});
+
+test("deleteAccountCascade takes the shared per-user push advisory lock before deleting rows", () => {
+  // Without it a concurrent subscribe can pass its revalidation before the cascade and insert
+  // after it — an orphaned push row with no user behind it (round-4 adversarial repro, 5/5).
+  const body = methodBody("deleteAccountCascade");
+  const lockAt = body.indexOf("lockPushLogout(tx, userId)");
+  assert.notEqual(lockAt, -1, "the cascade takes the shared push lock");
+  const firstDeleteAt = body.indexOf("tx.delete(");
+  assert.ok(lockAt < firstDeleteAt, "the lock precedes every delete in the cascade");
+});

@@ -36,7 +36,13 @@ let base: string;
 before(async () => {
   const app = express();
   app.use(jsonBodyParser);
-  app.use((req, _res, next) => { (req as any).session = {}; (req as any).sessionID = "sid-of-this-request"; next(); });
+  app.use((req, _res, next) => {
+    // The fake session implements the express-session contract the handler relies on:
+    // save() persists immediately (here: synchronously) and calls back without error.
+    (req as any).session = { save(cb: (err?: unknown) => void) { cb(); } };
+    (req as any).sessionID = "sid-of-this-request";
+    next();
+  });
   app.post("/api/auth/login-recovery", createLoginRecoveryHandler({ store, log: (line) => logs.push(line) }));
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));

@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { errorLabel } from "../logError";
 import { toPublicUser, type PublicUser } from "./publicUser";
 import { hashRecoveryKey } from "./recoveryKey";
+import { saveSessionNow } from "./saveSession";
 
 /** A login lookup hit; `pending` = the hash matched the pending key of a rotation, not the current one. */
 export type RecoveryKeyHit = { user: PublicUser; pending: boolean };
@@ -81,6 +82,8 @@ export function createLoginRecoveryHandler(deps: LoginRecoveryDeps) {
       }
 
       req.session.userId = user.id;
+      // Same durability ordering as create-anonymous (see auth/saveSession.ts).
+      await saveSessionNow(req);
 
       res.json({ user: toPublicUser(user) });
     } catch (error: any) {

@@ -23,7 +23,20 @@ type Row = {
   internal_extra: string;
 };
 
-const sessions = new session.MemoryStore();
+// A MemoryStore whose writes can be held behind a gate — the only way to reproduce the
+// production timing where the session row write is slower than the response (a plain
+// MemoryStore writes synchronously, so the race never appears without the gate).
+let writeGate: Promise<void> | null = null;
+class GatingStore extends session.MemoryStore {
+  set(sid: string, sess: any, callback?: (err?: unknown) => void) {
+    if (writeGate) {
+      writeGate.then(() => super.set(sid, sess, callback as (err?: unknown) => void));
+      return;
+    }
+    super.set(sid, sess, callback as (err?: unknown) => void);
+  }
+}
+const sessions = new GatingStore();
 let rows: Row[];
 let nextId: number;
 let calls: string[];
@@ -164,6 +177,7 @@ beforeEach(() => {
   failNext = null;
   hooks = {};
   storeArgs = [];
+  writeGate = null;
   const capture = (...args: unknown[]) => { logs.push(args.map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : typeof a === "string" ? a : JSON.stringify(a))).join(" ")); };
   console.log = capture; console.warn = capture; console.error = capture; console.info = capture; console.debug = capture;
 });
@@ -229,6 +243,40 @@ test("T3/T4/T7: create answers the public user plus the new key once, with no-st
   assert.equal(rows[0].recovery_key_hash, hashRecoveryKey(key));
   assert.ok(!("recovery_key" in rows[0]), "no plaintext column");
   assertStoreNeverSawKey([key]);
+});
+
+test("create-anonymous answers only after the session row is written (no resurrection window)", async () => {
+  // express-session otherwise writes the row at end-of-response: an immediate logout can then
+  // no-op while the delayed write resurrects the session, and an immediate subscribe finds no
+  // row to revalidate against. The response must wait for the write.
+  let openGate!: () => void;
+  writeGate = new Promise<void>((resolve) => { openGate = resolve; });
+  let answered = false;
+  const pending = call("POST", "/api/auth/create-anonymous", { name: "Gated" }).then((r) => { answered = true; return r; });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(answered, false, "the create response must wait for the session write");
+  writeGate = null;
+  openGate();
+  const r = await pending;
+  assert.equal(r.status, 200);
+  const me = await call("GET", "/api/auth/me", undefined, r.cookie);
+  assert.equal(me.status, 200, "the fresh session is usable the moment the response lands");
+});
+
+test("login-recovery answers only after the session row is written", async () => {
+  const { key } = await createUser();
+  let openGate!: () => void;
+  writeGate = new Promise<void>((resolve) => { openGate = resolve; });
+  let answered = false;
+  const pending = call("POST", "/api/auth/login-recovery", { recoveryKey: key }).then((r) => { answered = true; return r; });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(answered, false, "the login response must wait for the session write");
+  writeGate = null;
+  openGate();
+  const r = await pending;
+  assert.equal(r.status, 200);
+  const me = await call("GET", "/api/auth/me", undefined, r.cookie);
+  assert.equal(me.status, 200);
 });
 
 test("T3/T4: /me, login, timezone, notification time and season mode carry neither key nor hash", async () => {

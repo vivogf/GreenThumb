@@ -23,6 +23,7 @@ import { notifTitle, plantCountText } from "./push/text";
 import { subscribeLanguage } from "./i18n/languages";
 import { configureVapid } from "./push/vapid";
 import { registerUserRoutes } from "./auth/userRoutes";
+import { createLogoutHandler } from "./auth/logout";
 import webpush from "web-push";
 import { Expo } from "expo-server-sdk";
 import { getApps, initializeApp, cert, type App } from "firebase-admin/app";
@@ -82,14 +83,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Account routes that answer with a user: server/auth/userRoutes.ts.
   registerUserRoutes(app, { store: storage, requireAuth });
 
-  app.post("/api/auth/logout", (req: Request, res) => {
-    req.session.destroy((err) => {
-      if (err) {
-        return res.status(500).json({ error: "Could not log out" });
-      }
-      res.json({ success: true });
-    });
-  });
+  // No requireAuth on purpose (server/auth/logout.ts): logout also answers a half-expired
+  // or cookieless request, and it clears the caller's push rows before the session goes.
+  app.post("/api/auth/logout", createLogoutHandler({ store: storage }));
 
   // Plant routes (protected). Per-plant routes answer the same 404 for a
   // foreign, missing or malformed id (architecture §1 invariant 2).

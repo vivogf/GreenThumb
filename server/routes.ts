@@ -85,7 +85,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   registerUserRoutes(app, { store: storage, requireAuth });
 
   // No requireAuth on purpose (server/auth/logout.ts): logout also answers a half-expired
-  // or cookieless request, and it clears the caller's push rows before the session goes.
+  // or cookieless request. The session is destroyed first, then the caller's push rows go
+  // in a best-effort locked transaction — the order the subscribe-side revalidation needs.
   app.post("/api/auth/logout", createLogoutHandler({ store: storage }));
 
   // Plant routes (protected). Per-plant routes answer the same 404 for a
@@ -295,7 +296,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Invalid Expo push token" });
       }
       const lang = subscribeLanguage(language);
-      await storage.saveExpoPushSubscription(userId, expo_push_token, lang);
+      await storage.saveExpoPushSubscription(userId, expo_push_token, req.sessionID, lang);
       res.json({ ok: true });
     } catch (error: any) {
       if (isSubscribeSessionGone(error)) {
@@ -339,7 +340,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Invalid platform" });
       }
       const lang = subscribeLanguage(language);
-      await storage.saveFcmPushSubscription(userId, fcm_token.trim(), platform ?? 'android', lang);
+      await storage.saveFcmPushSubscription(userId, fcm_token.trim(), req.sessionID, platform ?? 'android', lang);
       res.json({ ok: true });
     } catch (error: any) {
       if (isSubscribeSessionGone(error)) {

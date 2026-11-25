@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, isSubscribeSessionGone, pushLogoutLockKey, pushSubscribeLockKeys, subscribeSessionGoneError } from "./subscriptionQueries";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { callerSessionAliveSql, clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, isSubscribeSessionGone, pushLogoutLockKey, pushSubscribeLockKeys, subscribeSessionGoneError } from "./subscriptionQueries";
 
 // drizzle.mock() builds the real SQL with no connection, so these check the statements the store sends.
 const db = drizzle.mock();
@@ -63,6 +64,26 @@ test("token keys keep the table namespace, so an fcm and an expo subscribe never
   const [, fcmToken] = pushSubscribeLockKeys("fcm", 7, "tok-abc");
   const [, expoToken] = pushSubscribeLockKeys("expo", 7, "tok-abc");
   assert.notEqual(fcmToken, expoToken);
+});
+
+// The revalidation is the round-4 fix: multi-session accounts proved that matching userId
+// alone is not enough — an in-flight subscribe of session A must fail once session A is
+// destroyed, even when session B of the same user is still alive. The predicate mirrors
+// connect-pg-simple's own get() (sid AND expire >= to_timestamp(epoch)) plus the user match.
+
+test("callerSessionAliveSql matches the exact sid, the user, and the store's expiry predicate", () => {
+  const query = new PgDialect().sqlToQuery(callerSessionAliveSql(42, "sid-abc", 1700000000));
+  assert.equal(
+    query.sql,
+    `SELECT 1 AS one FROM "session" WHERE sid = $1 AND sess->>'userId' = $2 AND expire >= to_timestamp($3) LIMIT 1`,
+  );
+  assert.deepEqual(query.params, ["sid-abc", "42", 1700000000]);
+});
+
+test("callerSessionAliveSql never degrades to a user-only match (the multi-session hole)", () => {
+  const query = new PgDialect().sqlToQuery(callerSessionAliveSql(42, "sid-abc", 1700000000));
+  assert.ok(query.sql.includes("sid = "), "the caller's own sid is matched");
+  assert.ok(!/WHERE sess->>'userId' = \$\d+\s+(AND expire|LIMIT)/.test(query.sql), "userId is never the primary match");
 });
 
 test("the revalidation sentinel is a coded error, never a message match", () => {

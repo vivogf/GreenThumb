@@ -57,15 +57,29 @@ export async function lockPushLogout(tx: Db, userId: number): Promise<void> {
 }
 
 /**
- * The subscribe-side invalidation check: true while the user still has any live session row.
- * Runs inside the subscribe critical section; when it turns false the subscribe rolls back
- * instead of planting a row the already-finished logout can no longer reach. The session
- * table belongs to connect-pg-simple and is outside the drizzle schema (drizzle-kit push
- * would offer to drop it), so it is addressed with raw SQL — same as the account cascade.
+ * The subscribe-side invalidation check, as a fragment builder so the test renders the exact
+ * SQL with PgDialect (same pattern as auth/sessions.ts). It must match the caller's OWN sid:
+ * a userId-only match passes while another session of the same user is alive, which reopens
+ * the in-flight-subscribe race for multi-session accounts. The expiry predicate copies
+ * connect-pg-simple's get() verbatim (`expire >= to_timestamp(epoch)`), so a row the store
+ * itself would no longer load never counts as alive. `sess` is json; the numeric userId
+ * comes back from `->>` as text, hence the String() comparison — same as the cascade.
  */
-export async function userHasLiveSession(tx: Db, userId: number): Promise<boolean> {
+export function callerSessionAliveSql(userId: number, sid: string, epochSeconds: number) {
+  return sql`SELECT 1 AS one FROM "session" WHERE sid = ${sid} AND sess->>'userId' = ${String(userId)} AND expire >= to_timestamp(${epochSeconds}) LIMIT 1`;
+}
+
+/**
+ * True while the caller's own session row is live. Runs inside the subscribe critical
+ * section; when it turns false the subscribe rolls back with SESSION_GONE instead of
+ * planting a row the already-finished logout can no longer reach. The session table belongs
+ * to connect-pg-simple and is outside the drizzle schema (drizzle-kit push would offer to
+ * drop it), so it is addressed with raw SQL — same as the account cascade.
+ */
+export async function callerSessionAlive(tx: Db, userId: number, sid: string): Promise<boolean> {
+  const epochSeconds = Math.ceil(Date.now() / 1000);
   // postgres-js answers a rows array; through the driver's HKT the type degrades to unknown, hence the cast.
-  const rows = (await tx.execute(sql`SELECT 1 AS one FROM "session" WHERE sess->>'userId' = ${String(userId)} LIMIT 1`)) as unknown[];
+  const rows = (await tx.execute(callerSessionAliveSql(userId, sid, epochSeconds))) as unknown[];
   return rows.length > 0;
 }
 

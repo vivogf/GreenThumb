@@ -8,7 +8,7 @@ import { publicUserColumns, type PublicUser } from "./auth/publicUser";
 import { deleteOtherSessionsSql } from "./auth/sessions";
 import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
-import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, lockPushLogout, lockPushSubscribe, subscribeSessionGoneError, userHasLiveSession } from "./push/subscriptionQueries";
+import { callerSessionAlive, clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, lockPushLogout, lockPushSubscribe, subscribeSessionGoneError } from "./push/subscriptionQueries";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
 import { findAppliedPostpone, type PostponeAllPlant, type PostponeAllStore, type PostponeInput, type PostponeResult, type PostponeStore } from "./plants/postpone";
@@ -100,14 +100,16 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   deletePushSubscription(userId: number): Promise<void>;
   getAllPushSubscriptions(): Promise<PushSubscription[]>;
 
-  // Expo push subscription methods (mobile)
-  saveExpoPushSubscription(userId: number, token: string, language?: string): Promise<ExpoPushSubscription>;
+  // Expo push subscription methods (mobile). `sid` is the caller's req.sessionID — the
+  // subscribe re-validates that exact session inside its critical section (multi-session
+  // accounts proved a userId-only check insufficient, see push/subscriptionQueries.ts).
+  saveExpoPushSubscription(userId: number, token: string, sid: string, language?: string): Promise<ExpoPushSubscription>;
   getExpoPushSubscriptionByUserId(userId: number): Promise<string | null>;
   deleteExpoPushSubscription(userId: number): Promise<void>;
   getAllExpoPushSubscriptions(): Promise<{ user_id: number; expo_push_token: string; language: string }[]>;
 
-  // FCM push subscription methods (KMP app)
-  saveFcmPushSubscription(userId: number, token: string, platform?: string, language?: string): Promise<FcmPushSubscription>;
+  // FCM push subscription methods (KMP app) — `sid` as above.
+  saveFcmPushSubscription(userId: number, token: string, sid: string, platform?: string, language?: string): Promise<FcmPushSubscription>;
   getFcmPushSubscriptionByUserId(userId: number): Promise<FcmPushSubscription | null>;
   deleteFcmPushSubscription(userId: number): Promise<void>;
   getAllFcmPushSubscriptions(): Promise<{ user_id: number; fcm_token: string; platform: string; language: string }[]>;
@@ -798,16 +800,16 @@ export class DbStorage implements IStorage {
   }
 
   // Expo push subscription methods (mobile)
-  async saveExpoPushSubscription(userId: number, token: string, language: string = 'ru'): Promise<ExpoPushSubscription> {
+  async saveExpoPushSubscription(userId: number, token: string, sid: string, language: string = 'ru'): Promise<ExpoPushSubscription> {
     // Upsert pattern, widened in M9: clear the caller's row AND any other user's row with
     // this exact token — one device token serves one account (see subscriptionQueries.ts).
     // Lock + transaction: overlapping subscribes serialize, so two of them cannot both
-    // survive the delete and duplicate the token. The session revalidation inside the
-    // critical section keeps an in-flight subscribe from planting a row after a logout
-    // that already finished — the rollback throws SESSION_GONE, routes answer 401.
+    // survive the delete and duplicate the token. The sid-exact session revalidation inside
+    // the critical section keeps an in-flight subscribe from planting a row after the
+    // caller's logout already finished — the rollback throws SESSION_GONE, routes answer 401.
     return await db.transaction(async (tx) => {
       await lockPushSubscribe(tx, "expo", userId, token);
-      if (!(await userHasLiveSession(tx, userId))) throw subscribeSessionGoneError();
+      if (!(await callerSessionAlive(tx, userId, sid))) throw subscribeSessionGoneError();
       await clearExpoRowsForSubscribe(tx, userId, token);
       const [result] = await tx
         .insert(expoPushSubscriptions)
@@ -841,15 +843,15 @@ export class DbStorage implements IStorage {
   }
 
   // FCM push subscription methods (KMP app)
-  async saveFcmPushSubscription(userId: number, token: string, platform: string = 'android', language: string = 'ru'): Promise<FcmPushSubscription> {
+  async saveFcmPushSubscription(userId: number, token: string, sid: string, platform: string = 'android', language: string = 'ru'): Promise<FcmPushSubscription> {
     // Upsert pattern, widened in M9: clear the caller's row AND any other user's row with
     // this exact token — one device token serves one account, so a re-subscribe can never
     // duplicate and a token that moved accounts never notifies two users on one device
-    // (see subscriptionQueries.ts). Lock + transaction: overlapping subscribes serialize,
-    // so two of them cannot both survive the delete and duplicate the token.
+    // (see subscriptionQueries.ts). Lock + transaction + sid-exact revalidation: same as
+    // saveExpoPushSubscription.
     return await db.transaction(async (tx) => {
       await lockPushSubscribe(tx, "fcm", userId, token);
-      if (!(await userHasLiveSession(tx, userId))) throw subscribeSessionGoneError();
+      if (!(await callerSessionAlive(tx, userId, sid))) throw subscribeSessionGoneError();
       await clearFcmRowsForSubscribe(tx, userId, token);
       const [result] = await tx
         .insert(fcmPushSubscriptions)
@@ -863,10 +865,13 @@ export class DbStorage implements IStorage {
     // One transaction, only the shared per-user key: every subscribe critical section is
     // mutually exclusive with this delete section. The session is already destroyed when
     // this runs (server/auth/logout.ts), and the lock wait is bounded inside lockPushLogout.
+    // Table order expo before fcm — ONE global order with deleteAccountCascade (which
+    // takes the same row locks in that order), or a concurrent logout + account deletion
+    // can deadlock on the two tables; pinned by push/logoutDeleteOrder.test.ts.
     await db.transaction(async (tx) => {
       await lockPushLogout(tx, userId);
-      await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
       await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
+      await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
     });
   }
 

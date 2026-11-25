@@ -16,6 +16,9 @@ type Call = [string, ...unknown[]];
 let calls: Call[];
 let failNext: string | null;
 let logs: string[];
+// When set, the expo delete waits on this promise before executing — a test can hold
+// the delete in flight and prove what the handler does meanwhile.
+let expoGate: Promise<void> | null;
 const original = { log: console.log, warn: console.warn, error: console.error, info: console.info, debug: console.debug };
 
 // Records the moment express-session destroys the row, so a test can prove
@@ -37,6 +40,8 @@ const store = {
     if (failNext === "deleteFcm") { failNext = null; throw storeError(); }
   },
   async deleteExpoPushSubscription(userId: number) {
+    calls.push(["deleteExpoStart", userId]);
+    if (expoGate) await expoGate;
     calls.push(["deleteExpo", userId]);
     if (failNext === "deleteExpo") { failNext = null; throw storeError(); }
   },
@@ -71,6 +76,7 @@ beforeEach(() => {
   calls = [];
   logs = [];
   failNext = null;
+  expoGate = null;
   const capture = (...args: unknown[]) => { logs.push(args.map((a) => String(a)).join(" ")); };
   console.log = capture; console.warn = capture; console.error = capture; console.info = capture; console.debug = capture;
 });
@@ -165,11 +171,36 @@ test("a failing expo delete does not block logout either", async () => {
   assert.equal(me.body.userId, null);
 });
 
+test("a fast-failing delete never releases the logout while the slower delete is still in flight", async () => {
+  // Race repro: fcm rejects immediately, expo is held behind a gate. The handler must not
+  // answer — and must not destroy the session — before the expo delete has fully run;
+  // a late delete after the response could erase a subscription created by a quick re-login.
+  const cookie = await loginAs(77);
+  failNext = "deleteFcm";
+  let openGate!: () => void;
+  expoGate = new Promise<void>((resolve) => { openGate = resolve; });
+  calls = [];
+  let answered = false;
+  const pending = call("POST", "/api/auth/logout", cookie).then((r) => { answered = true; return r; });
+  // Give the handler every chance to finish early: several macrotask turns with the gate closed.
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(answered, false, "logout must wait for the in-flight delete even after the other one failed");
+  assert.equal(indexOf("deleteExpoStart") !== -1, true, "the expo delete was started");
+  assert.equal(indexOf("sessionDestroy"), -1, "the session is not destroyed while a delete is in flight");
+  openGate();
+  const r = await pending;
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { success: true });
+  assert.ok(indexOf("deleteExpo") < indexOf("sessionDestroy"), "completed expo delete precedes the destroy");
+  assert.ok(indexOf("sessionDestroy") !== -1, "session destroyed in the end");
+});
+
 test("a user with no push rows logs out cleanly (deletes are unconditional, no lookups first)", async () => {
   const cookie = await loginAs(9);
   calls = [];
   const r = await call("POST", "/api/auth/logout", cookie);
   assert.equal(r.status, 200);
-  // Exactly two store calls, both deletes for the user — the handler must not depend on a prior GET.
-  assert.deepEqual(calls.filter((c) => c[0] !== "sessionDestroy").sort(), [["deleteExpo", 9], ["deleteFcm", 9]]);
+  // Exactly one call pair per table, both deletes for the user — the handler must not depend on a prior GET.
+  const storeCalls = calls.filter((c) => c[0] !== "sessionDestroy" && c[0] !== "deleteExpoStart").sort();
+  assert.deepEqual(storeCalls, [["deleteExpo", 9], ["deleteFcm", 9]]);
 });

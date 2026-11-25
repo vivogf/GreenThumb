@@ -1,4 +1,4 @@
-import { eq, or } from "drizzle-orm";
+import { eq, or, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { expoPushSubscriptions, fcmPushSubscriptions } from "@shared/schema";
 
@@ -14,6 +14,28 @@ import { expoPushSubscriptions, fcmPushSubscriptions } from "@shared/schema";
  *    both rows live on and the device gets BOTH accounts' daily reminders.
  */
 type Db = PgDatabase<PgQueryResultHKT, any, any>;
+
+/**
+ * The two advisory-lock keys of one subscribe, in the order they must be taken: user key
+ * first, token key second. Every caller uses this same order, so overlapping subscribes
+ * serialize instead of deadlocking. The keys are inputs to hashtext() — never raw SQL.
+ */
+export function pushSubscribeLockKeys(table: "fcm" | "expo", userId: number, token: string): [string, string] {
+  return [`pushsub:${table}:u:${userId}`, `pushsub:${table}:t:${token}`];
+}
+
+/**
+ * Serializes the clear+insert of one subscribe inside its transaction. A transaction alone
+ * is not enough: two concurrent subscribes of the same token can both pass the delete and
+ * then insert a row each (no unique constraint exists on the token, and none may be added
+ * without a migration). pg_advisory_xact_lock releases automatically at commit/rollback.
+ * The user key also serializes a double re-subscribe of one user with two different tokens.
+ */
+export async function lockPushSubscribe(tx: Db, table: "fcm" | "expo", userId: number, token: string): Promise<void> {
+  const [userKey, tokenKey] = pushSubscribeLockKeys(table, userId, token);
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${userKey}::text))`);
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tokenKey}::text))`);
+}
 
 /** FCM table (KMP app): clear the caller's rows and every row holding this token. */
 export function clearFcmRowsForSubscribe(db: Db, userId: number, token: string) {

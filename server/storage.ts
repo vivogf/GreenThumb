@@ -8,7 +8,7 @@ import { publicUserColumns, type PublicUser } from "./auth/publicUser";
 import { deleteOtherSessionsSql } from "./auth/sessions";
 import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
-import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe } from "./push/subscriptionQueries";
+import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, lockPushSubscribe } from "./push/subscriptionQueries";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
 import { findAppliedPostpone, type PostponeAllPlant, type PostponeAllStore, type PostponeInput, type PostponeResult, type PostponeStore } from "./plants/postpone";
@@ -796,12 +796,17 @@ export class DbStorage implements IStorage {
   async saveExpoPushSubscription(userId: number, token: string, language: string = 'ru'): Promise<ExpoPushSubscription> {
     // Upsert pattern, widened in M9: clear the caller's row AND any other user's row with
     // this exact token — one device token serves one account (see subscriptionQueries.ts).
-    await clearExpoRowsForSubscribe(db, userId, token);
-    const [result] = await db
-      .insert(expoPushSubscriptions)
-      .values({ user_id: userId, expo_push_token: token, language })
-      .returning();
-    return result;
+    // Lock + transaction: overlapping subscribes serialize, so two of them cannot both
+    // survive the delete and duplicate the token.
+    return await db.transaction(async (tx) => {
+      await lockPushSubscribe(tx, "expo", userId, token);
+      await clearExpoRowsForSubscribe(tx, userId, token);
+      const [result] = await tx
+        .insert(expoPushSubscriptions)
+        .values({ user_id: userId, expo_push_token: token, language })
+        .returning();
+      return result;
+    });
   }
 
   async getExpoPushSubscriptionByUserId(userId: number): Promise<string | null> {
@@ -832,13 +837,17 @@ export class DbStorage implements IStorage {
     // Upsert pattern, widened in M9: clear the caller's row AND any other user's row with
     // this exact token — one device token serves one account, so a re-subscribe can never
     // duplicate and a token that moved accounts never notifies two users on one device
-    // (see subscriptionQueries.ts).
-    await clearFcmRowsForSubscribe(db, userId, token);
-    const [result] = await db
-      .insert(fcmPushSubscriptions)
-      .values({ user_id: userId, fcm_token: token, platform, language })
-      .returning();
-    return result;
+    // (see subscriptionQueries.ts). Lock + transaction: overlapping subscribes serialize,
+    // so two of them cannot both survive the delete and duplicate the token.
+    return await db.transaction(async (tx) => {
+      await lockPushSubscribe(tx, "fcm", userId, token);
+      await clearFcmRowsForSubscribe(tx, userId, token);
+      const [result] = await tx
+        .insert(fcmPushSubscriptions)
+        .values({ user_id: userId, fcm_token: token, platform, language })
+        .returning();
+      return result;
+    });
   }
 
   async getFcmPushSubscriptionByUserId(userId: number): Promise<FcmPushSubscription | null> {

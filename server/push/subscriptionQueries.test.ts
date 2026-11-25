@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe } from "./subscriptionQueries";
+import { clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, pushSubscribeLockKeys } from "./subscriptionQueries";
 
 // drizzle.mock() builds the real SQL with no connection, so these check the statements the store sends.
 const db = drizzle.mock();
@@ -36,3 +36,22 @@ test("expo subscribe-clear never narrows to the user alone", () => {
   const q = clearExpoRowsForSubscribe(db, 3, "ExponentPushToken[xxxx]").toSQL();
   assert.ok(!/where "expo_push_subscriptions"\."user_id" = \$\d+$/.test(q.sql), q.sql);
 });
+
+// The clear+insert of one subscribe runs inside a transaction that first takes two
+// pg_advisory_xact_lock keys — the user key and the token key — in ONE deterministic order
+// (user before token). Without them, two overlapping same-token subscribes can both pass
+// the delete and then insert a row each (no unique constraint exists, and the mission
+// forbids a migration), so the device would carry two accounts' reminder rows again.
+
+test("subscribe lock keys come user-first per table (the sequence order IS the deadlock protection)", () => {
+  for (const table of ["fcm", "expo"] as const) {
+    const keys = pushSubscribeLockKeys(table, 7, "tok-abc");
+    assert.deepEqual(keys, [`pushsub:${table}:u:7`, `pushsub:${table}:t:tok-abc`]);
+  }
+});
+
+test("subscribe lock keys carry the table namespace, so fcm and expo never serialize against each other", () => {
+  assert.notDeepEqual(pushSubscribeLockKeys("fcm", 7, "tok-abc"), pushSubscribeLockKeys("expo", 7, "tok-abc"));
+});
+
+

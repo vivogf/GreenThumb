@@ -19,14 +19,20 @@ export function createLogoutHandler({ store }: { store: LogoutStore }) {
   return async (req: Request, res: Response) => {
     const userId = req.session?.userId;
     if (userId != null) {
-      try {
-        await Promise.all([
-          store.deleteFcmPushSubscription(userId),
-          store.deleteExpoPushSubscription(userId),
-        ]);
-      } catch (error) {
-        logError("Logout push unsubscribe error", error);
-      }
+      // Each delete is caught on its own and BOTH are awaited to completion: a fast failure
+      // must not release the logout while the slower delete is still in flight — a late
+      // delete after the response could erase a subscription created by a quick re-login.
+      const attempt = async (label: string, p: Promise<void>) => {
+        try {
+          await p;
+        } catch (error) {
+          logError(label, error);
+        }
+      };
+      await Promise.all([
+        attempt("Logout fcm unsubscribe error", store.deleteFcmPushSubscription(userId)),
+        attempt("Logout expo unsubscribe error", store.deleteExpoPushSubscription(userId)),
+      ]);
     }
     if (!req.session) {
       // No session middleware or nothing to destroy: logout is trivially achieved.

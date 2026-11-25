@@ -1,6 +1,6 @@
 import { eq, or, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { expoPushSubscriptions, fcmPushSubscriptions } from "@shared/schema";
+import { expoPushSubscriptions, fcmPushSubscriptions, pushSubscriptions } from "@shared/schema";
 
 /**
  * The locking and clearing statements behind push subscribe and logout cleanup, as builders
@@ -29,7 +29,7 @@ export function pushLogoutLockKey(userId: number): string {
 }
 
 /** The two subscribe lock keys in their fixed order: user key first, token key second. */
-export function pushSubscribeLockKeys(table: "fcm" | "expo", userId: number, token: string): [string, string] {
+export function pushSubscribeLockKeys(table: "fcm" | "expo" | "web", userId: number, token: string): [string, string] {
   return [pushLogoutLockKey(userId), `pushsub:${table}:t:${token}`];
 }
 
@@ -43,7 +43,7 @@ export function pushSubscribeLockKeys(table: "fcm" | "expo", userId: number, tok
  * The opening of one subscribe transaction: bounded lock waits, then the user key and the
  * token key in their fixed order. pg_advisory_xact_lock releases at commit/rollback.
  */
-export async function lockPushSubscribe(tx: Db, table: "fcm" | "expo", userId: number, token: string): Promise<void> {
+export async function lockPushSubscribe(tx: Db, table: "fcm" | "expo" | "web", userId: number, token: string): Promise<void> {
   const [userKey, tokenKey] = pushSubscribeLockKeys(table, userId, token);
   await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${userKey}::text))`);
@@ -104,4 +104,11 @@ export function clearExpoRowsForSubscribe(db: Db, userId: number, token: string)
   return db
     .delete(expoPushSubscriptions)
     .where(or(eq(expoPushSubscriptions.user_id, userId), eq(expoPushSubscriptions.expo_push_token, token)));
+}
+
+/** Web-push table (PWA browser client): same rule — one endpoint serves one account. */
+export function clearWebRowsForSubscribe(db: Db, userId: number, endpoint: string) {
+  return db
+    .delete(pushSubscriptions)
+    .where(or(eq(pushSubscriptions.user_id, userId), eq(pushSubscriptions.endpoint, endpoint)));
 }

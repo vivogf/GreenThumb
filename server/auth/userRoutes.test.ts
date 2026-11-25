@@ -28,8 +28,16 @@ type Row = {
 // MemoryStore writes synchronously, so the race never appears without the gate).
 let writeGate: Promise<void> | null = null;
 let failNextWrite = false;
+let persistThenFailNextWrite = false;
 class GatingStore extends session.MemoryStore {
   set(sid: string, sess: any, callback?: (err?: unknown) => void) {
+    if (persistThenFailNextWrite) {
+      // The lost-acknowledgement case: the row IS written, but the caller hears an error —
+      // the worst input for the create compensation path.
+      persistThenFailNextWrite = false;
+      super.set(sid, sess, () => callback?.(new Error("injected lost-ack failure")));
+      return;
+    }
     if (failNextWrite) {
       failNextWrite = false;
       callback?.(new Error("injected session store failure"));
@@ -191,6 +199,7 @@ beforeEach(() => {
   storeArgs = [];
   writeGate = null;
   failNextWrite = false;
+  persistThenFailNextWrite = false;
   const capture = (...args: unknown[]) => { logs.push(args.map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : typeof a === "string" ? a : JSON.stringify(a))).join(" ")); };
   console.log = capture; console.warn = capture; console.error = capture; console.info = capture; console.debug = capture;
 });
@@ -318,6 +327,31 @@ test("a failed session write after create compensates: 500, no key disclosed, th
   assert.equal(r.body.user, undefined);
   assert.equal(rows.length, 0, "the compensated create leaves no orphaned user row");
   assert.ok(calls.includes("deleteAccountCascade"), "the compensation ran");
+});
+
+test("a lost write acknowledgement with a failed compensation leaves no usable session cookie", async () => {
+  // The worst case (round-6 adversarial minor): the session row IS written but the handler
+  // hears an error, and the compensating cascade fails too. The 500 response must not carry
+  // a live authenticated cookie for an account the client was told does not exist.
+  // The server-side row is what matters: the write DID persist (lost ack), so unless the
+  // create destroys the session, the row survives and even a cookie the client already held
+  // (the sid is reused across requests) authenticates. The suite shares one MemoryStore,
+  // so the invariant is net-zero rows across the failed create.
+  const countSessions = () => new Promise<number>((resolve, reject) => {
+    (sessions as any).all((err: unknown, all: Record<string, unknown>) => err ? reject(err) : resolve(Object.keys(all ?? {}).length));
+  });
+  const before = await countSessions();
+  persistThenFailNextWrite = true;
+  failNext = "deleteAccountCascade";
+  const r = await call("POST", "/api/auth/create-anonymous", { name: "Unlucky" });
+  assert.equal(r.status, 500);
+  // With the session destroyed, either no cookie goes out at all, or the one that does is
+  // inert — both satisfy "the failed create leaves no usable authenticated session".
+  if (r.cookie) {
+    const me = await call("GET", "/api/auth/me", undefined, r.cookie);
+    assert.equal(me.status, 401, "the emitted cookie must not authenticate");
+  }
+  assert.equal(await countSessions(), before, "no session row survives the failed create");
 });
 
 test("T3/T4: /me, login, timezone, notification time and season mode carry neither key nor hash", async () => {

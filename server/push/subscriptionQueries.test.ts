@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { callerSessionAliveSql, clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, isSubscribeSessionGone, pushLogoutLockKey, pushSubscribeLockKeys, subscribeSessionGoneError } from "./subscriptionQueries";
+import { callerSessionAliveSql, clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, clearWebRowsForSubscribe, isSubscribeSessionGone, pushLogoutLockKey, pushSubscribeLockKeys, subscribeSessionGoneError } from "./subscriptionQueries";
 
 // drizzle.mock() builds the real SQL with no connection, so these check the statements the store sends.
 const db = drizzle.mock();
@@ -38,6 +38,20 @@ test("expo subscribe-clear never narrows to the user alone", () => {
   assert.ok(!/where "expo_push_subscriptions"\."user_id" = \$\d+$/.test(q.sql), q.sql);
 });
 
+test("web subscribe-clear deletes by user OR by endpoint in one statement", () => {
+  // The endpoint is the web equivalent of a device token: one browser endpoint serves one
+  // account, or account A's reminders keep flowing to a browser where B signed in.
+  const q = clearWebRowsForSubscribe(db, 5, "https://push.example/ep-1").toSQL();
+  assert.match(q.sql, /^delete from "push_subscriptions"/);
+  assert.match(q.sql, /where \("push_subscriptions"\."user_id" = \$\d+ or "push_subscriptions"\."endpoint" = \$\d+\)/);
+  assert.deepEqual(q.params, [5, "https://push.example/ep-1"]);
+});
+
+test("web subscribe-clear never narrows to the user alone", () => {
+  const q = clearWebRowsForSubscribe(db, 5, "https://push.example/ep-1").toSQL();
+  assert.ok(!/where "push_subscriptions"\."user_id" = \$\d+$/.test(q.sql), q.sql);
+});
+
 // The clear+insert of one subscribe runs inside a transaction that first takes two
 // pg_advisory_xact_lock keys — the user key and the token key — in ONE deterministic order
 // (user before token). Without them, two overlapping same-token subscribes can both pass
@@ -45,7 +59,7 @@ test("expo subscribe-clear never narrows to the user alone", () => {
 // forbids a migration), so the device would carry two accounts' reminder rows again.
 
 test("subscribe lock keys come user-first (the sequence order IS the deadlock protection)", () => {
-  for (const table of ["fcm", "expo"] as const) {
+  for (const table of ["fcm", "expo", "web"] as const) {
     const keys = pushSubscribeLockKeys(table, 7, "tok-abc");
     assert.deepEqual(keys, [`pushsub:u:7`, `pushsub:${table}:t:tok-abc`]);
   }
@@ -56,14 +70,19 @@ test("the user key is table-independent: logout and BOTH subscribe paths seriali
   // so they share ONE per-user key. Only the token key stays table-namespaced.
   const [fcmUser] = pushSubscribeLockKeys("fcm", 7, "tok-abc");
   const [expoUser] = pushSubscribeLockKeys("expo", 7, "tok-abc");
+  const [webUser] = pushSubscribeLockKeys("web", 7, "tok-abc");
   assert.equal(fcmUser, expoUser);
+  assert.equal(fcmUser, webUser);
   assert.equal(fcmUser, pushLogoutLockKey(7));
 });
 
-test("token keys keep the table namespace, so an fcm and an expo subscribe never serialize pointlessly", () => {
+test("token keys keep the table namespace, so subscribes of different tables never serialize pointlessly", () => {
   const [, fcmToken] = pushSubscribeLockKeys("fcm", 7, "tok-abc");
   const [, expoToken] = pushSubscribeLockKeys("expo", 7, "tok-abc");
+  const [, webToken] = pushSubscribeLockKeys("web", 7, "tok-abc");
   assert.notEqual(fcmToken, expoToken);
+  assert.notEqual(fcmToken, webToken);
+  assert.notEqual(expoToken, webToken);
 });
 
 // The revalidation is the round-4 fix: multi-session accounts proved that matching userId

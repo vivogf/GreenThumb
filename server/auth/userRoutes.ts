@@ -1,7 +1,7 @@
 import type { Express, Request, RequestHandler, Response } from "express";
 import type { SeasonMode } from "@shared/season/rule";
 import { createLoginRecoveryHandler, normalizeRecoveryKey, type LoginRecoveryStore } from "./loginRecovery";
-import { saveSessionNow } from "./saveSession";
+import { destroySessionNow, saveSessionNow } from "./saveSession";
 import { parseSeasonModeBody } from "./seasonMode";
 import { toPublicUser, type PublicUser } from "./publicUser";
 import { generateRecoveryKey, hashRecoveryKey } from "./recoveryKey";
@@ -56,11 +56,19 @@ export function registerUserRoutes(app: Express, deps: UserRoutesDeps): void {
       } catch (saveError) {
         // The client never receives the key, so the committed row would be permanently
         // inaccessible — compensate best-effort. A failed compensation leaves an empty
-        // orphaned row (acceptable debris; the original error is what gets logged).
+        // orphaned row (acceptable debris; logged, and the original error is what surfaces).
         try {
           await deps.store.deleteAccountCascade(user.id);
+        } catch (compensationError) {
+          logError("Create anonymous user compensation error", compensationError);
+        }
+        // The write may in fact have committed with its acknowledgement lost: without the
+        // destroy the error response would still emit a live authenticated cookie, and
+        // express-session would re-save the modified session at end-of-response.
+        try {
+          await destroySessionNow(req);
         } catch {
-          // best effort only
+          // best effort — the compensation above is the primary cleanup
         }
         throw saveError;
       }

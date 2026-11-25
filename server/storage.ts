@@ -8,7 +8,7 @@ import { publicUserColumns, type PublicUser } from "./auth/publicUser";
 import { deleteOtherSessionsSql } from "./auth/sessions";
 import type { CommitResult, RecoveryKeyHit } from "./auth/loginRecovery";
 import { commitPendingKeyQuery, currentOrPendingHashQuery, insertUserQuery, pinKeyHashQuery, setPendingKeyQuery, userWithCurrentFlagQuery } from "./auth/keyQueries";
-import { callerSessionAlive, clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, lockPushLogout, lockPushSubscribe, subscribeSessionGoneError } from "./push/subscriptionQueries";
+import { callerSessionAlive, clearExpoRowsForSubscribe, clearFcmRowsForSubscribe, clearWebRowsForSubscribe, lockPushLogout, lockPushSubscribe, subscribeSessionGoneError } from "./push/subscriptionQueries";
 import { retryOnLockContention } from "./push/lockRetry";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
@@ -96,7 +96,9 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   getAllPlantsForCron(): Promise<CronPlant[]>;
   
   // Push subscription methods (web push)
-  savePushSubscription(subscription: InsertPushSubscription): Promise<PushSubscription>;
+  // `sid` is the caller's req.sessionID — same sid-exact revalidation contract as the
+  // mobile saves below; the endpoint plays the token's role for the web table.
+  savePushSubscription(subscription: InsertPushSubscription, sid: string): Promise<PushSubscription>;
   getPushSubscriptionByUserId(userId: number): Promise<PushSubscription | null>;
   deletePushSubscription(userId: number): Promise<void>;
   getAllPushSubscriptions(): Promise<PushSubscription[]>;
@@ -115,8 +117,8 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   deleteFcmPushSubscription(userId: number): Promise<void>;
   getAllFcmPushSubscriptions(): Promise<{ user_id: number; fcm_token: string; platform: string; language: string }[]>;
 
-  // Logout cleanup: deletes the caller's fcm and expo push rows in one transaction that
-  // serializes with every subscribe on the shared per-user advisory key (see
+  // Logout cleanup: deletes the caller's web, expo and fcm push rows in one transaction
+  // that serializes with every subscribe on the shared per-user advisory key (see
   // push/subscriptionQueries.ts for the race design). Best effort — the caller logs the failure.
   deletePushRowsForLogout(userId: number): Promise<void>;
 
@@ -773,15 +775,22 @@ export class DbStorage implements IStorage {
   }
 
   // Push subscription methods
-  async savePushSubscription(subscription: InsertPushSubscription): Promise<PushSubscription> {
-    // Delete existing subscription for this user first
-    await db.delete(pushSubscriptions).where(eq(pushSubscriptions.user_id, subscription.user_id));
-    
-    const [result] = await db
-      .insert(pushSubscriptions)
-      .values(subscription)
-      .returning();
-    return result;
+  async savePushSubscription(subscription: InsertPushSubscription, sid: string): Promise<PushSubscription> {
+    // Same transaction contract as the FCM/Expo saves (see subscriptionQueries.ts): the
+    // endpoint is the web equivalent of a device token — one browser endpoint serves one
+    // account. Round-6 adversarial repro on the unlocked version: logout left the row
+    // behind, a shared endpoint stayed attached to two accounts, and concurrent subscribes
+    // duplicated rows.
+    return await db.transaction(async (tx) => {
+      await lockPushSubscribe(tx, "web", subscription.user_id, subscription.endpoint);
+      if (!(await callerSessionAlive(tx, subscription.user_id, sid))) throw subscribeSessionGoneError();
+      await clearWebRowsForSubscribe(tx, subscription.user_id, subscription.endpoint);
+      const [result] = await tx
+        .insert(pushSubscriptions)
+        .values(subscription)
+        .returning();
+      return result;
+    });
   }
 
   async getPushSubscriptionByUserId(userId: number): Promise<PushSubscription | null> {
@@ -866,16 +875,20 @@ export class DbStorage implements IStorage {
     // One transaction, only the shared per-user key: every subscribe critical section is
     // mutually exclusive with this delete section. The session is already destroyed when
     // this runs (server/auth/logout.ts), and the lock wait is bounded inside lockPushLogout.
-    // Table order expo before fcm — ONE global order with deleteAccountCascade (which
-    // takes the same row locks in that order), or a concurrent logout + account deletion
-    // can deadlock on the two tables; pinned by push/logoutDeleteOrder.test.ts.
+    // Table order web before expo before fcm — ONE global order with deleteAccountCascade
+    // (which takes the same row locks in that order), or a concurrent logout + account
+    // deletion can deadlock on the tables; pinned by push/logoutDeleteOrder.test.ts.
     // Lock contention (a concurrent cascade or subscribe holding the key) fails the wait
     // with 55P03 after 3s — retrying is safe because the section never partially applies
-    // and the rows it removes cannot legitimately reappear: the caller's session is gone,
-    // so no subscribe can pass its revalidation for this user. Bounded: 3 attempts.
+    // and the serialization invariant holds across attempts: every subscribe critical
+    // section is mutually exclusive with this delete section on the shared key, so a row
+    // the delete removes cannot be re-inserted by a subscribe that started before it
+    // (and the logout response waits for the delete, so no new subscribe of this session
+    // can start afterwards either). Bounded: 3 attempts.
     await retryOnLockContention(() =>
       db.transaction(async (tx) => {
         await lockPushLogout(tx, userId);
+        await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.user_id, userId));
         await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
         await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
       }));

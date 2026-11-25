@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Deadlock invariant across two multi-table transactions: deletePushRowsForLogout and
-// deleteAccountCascade both delete push rows of expo_push_subscriptions and
-// fcm_push_subscriptions inside one transaction. Row locks are taken in statement order,
-// so both must use ONE global table order — expo before fcm, the order the account
+// deleteAccountCascade both delete push rows of push_subscriptions, expo_push_subscriptions
+// and fcm_push_subscriptions inside one transaction. Row locks are taken in statement order,
+// so both must use ONE global table order — web before expo before fcm, the order the account
 // cascade already had — or a concurrent logout + account deletion can hold one table
 // each and deadlock (Postgres aborts one, the account deletion fails).
 // No test database covers this, so the order is pinned at the source: the same rule a
@@ -25,19 +25,19 @@ function methodBody(name: string): string {
 
 function orderIn(body: string): string[] {
   const out: Array<[number, string]> = [];
-  for (const table of ["expoPushSubscriptions", "fcmPushSubscriptions"]) {
+  for (const table of ["pushSubscriptions", "expoPushSubscriptions", "fcmPushSubscriptions"]) {
     const at = body.indexOf(`delete(${table})`);
     if (at !== -1) out.push([at, table]);
   }
   return out.sort((a, b) => a[0] - b[0]).map(([, t]) => t);
 }
 
-test("deleteAccountCascade deletes push rows expo-before-fcm (the established order)", () => {
-  assert.deepEqual(orderIn(methodBody("deleteAccountCascade")), ["expoPushSubscriptions", "fcmPushSubscriptions"]);
+test("deleteAccountCascade deletes push rows web-expo-fcm (the established order)", () => {
+  assert.deepEqual(orderIn(methodBody("deleteAccountCascade")), ["pushSubscriptions", "expoPushSubscriptions", "fcmPushSubscriptions"]);
 });
 
-test("deletePushRowsForLogout uses the same expo-before-fcm order as the cascade", () => {
-  assert.deepEqual(orderIn(methodBody("deletePushRowsForLogout")), ["expoPushSubscriptions", "fcmPushSubscriptions"]);
+test("deletePushRowsForLogout uses the same web-expo-fcm order as the cascade", () => {
+  assert.deepEqual(orderIn(methodBody("deletePushRowsForLogout")), ["pushSubscriptions", "expoPushSubscriptions", "fcmPushSubscriptions"]);
 });
 
 test("deleteAccountCascade locks the users row before deleting session rows", () => {

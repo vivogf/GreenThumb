@@ -257,10 +257,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         p256dh: keys.p256dh,
         auth: keys.auth,
         language: lang,
-      });
+      }, req.sessionID);
 
       res.json({ success: true, subscription });
     } catch (error: any) {
+      if (isSubscribeSessionGone(error)) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
       console.error(`Push subscribe error for user ${req.session.userId}: ${error?.code ?? error?.name ?? "Error"}`);
       res.status(400).json({ error: error.message });
     }

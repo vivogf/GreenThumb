@@ -33,6 +33,7 @@ import { Expo } from "expo-server-sdk";
 import { getApps, initializeApp, cert, type App } from "firebase-admin/app";
 import { getMessaging, type Messaging } from "firebase-admin/messaging";
 import { logError } from "./logError";
+import { createDeleteAccountHandler } from "./auth/deleteAccount";
 
 const expo = new Expo();
 
@@ -386,32 +387,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Delete account (KMP app; Google Play requires in-app account deletion).
-  // Wipes every row tied to the user (all of the user's sessions included),
-  // then the user row itself. After a 200 every session is gone: the client's next
-  // /api/auth/me with the old cookie gets 401, and login with the old
-  // recovery key is impossible (the key was deleted with the row).
-  app.delete("/api/auth/account", requireAuth, async (req: Request, res) => {
-    try {
-      const userId = req.session.userId!;
-      const deleted = await storage.deleteAccountCascade(userId);
+  // Delete account: server/auth/deleteAccount.ts.
+  app.delete("/api/auth/account", requireAuth, createDeleteAccountHandler({
+    deleteAccountCascade: (userId) => storage.deleteAccountCascade(userId),
+    removePhotos: async (deleted) => {
       const photos = photoContext();
       await removePhotoObjects(photos.store, [
         ...deleted.photo_urls.map((url) => keyForPhotoUrl(url, photos.publicBaseUrl)),
         ...deleted.object_keys,
       ]);
-      req.session.destroy((err) => {
-        if (err) {
-          logError("Account deletion: session destroy failed", err);
-          return res.status(500).json({ error: "Could not log out" });
-        }
-        res.json({ success: true });
-      });
-    } catch (error: any) {
-      logError("Account deletion error", error);
-      res.status(400).json({ error: error.message });
-    }
-  });
+    },
+  }));
 
   app.get("/api/push/vapid-public-key", (req: Request, res) => {
     res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });

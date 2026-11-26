@@ -23,6 +23,18 @@ function methodBody(name: string): string {
   return next === -1 ? rest : rest.slice(0, next + 10);
 }
 
+/** The cascade lives in a top-level function (so a test can run it on its own database). */
+function cascadeBody(): string {
+  const start = SOURCE.indexOf("export async function deleteAccountCascadeOn(");
+  assert.notEqual(start, -1, "deleteAccountCascadeOn exists in storage.ts");
+  const end = SOURCE.indexOf("\nexport const storage", start);
+  return SOURCE.slice(start, end === -1 ? undefined : end);
+}
+
+test("DbStorage.deleteAccountCascade runs the shared cascade on the app database", () => {
+  assert.match(methodBody("deleteAccountCascade"), /return deleteAccountCascadeOn\(db, userId\);/);
+});
+
 function orderIn(body: string): string[] {
   const out: Array<[number, string]> = [];
   for (const table of ["pushSubscriptions", "expoPushSubscriptions", "fcmPushSubscriptions"]) {
@@ -33,7 +45,7 @@ function orderIn(body: string): string[] {
 }
 
 test("deleteAccountCascade deletes push rows web-expo-fcm (the established order)", () => {
-  assert.deepEqual(orderIn(methodBody("deleteAccountCascade")), ["pushSubscriptions", "expoPushSubscriptions", "fcmPushSubscriptions"]);
+  assert.deepEqual(orderIn(cascadeBody()), ["pushSubscriptions", "expoPushSubscriptions", "fcmPushSubscriptions"]);
 });
 
 test("deletePushRowsForLogout uses the same web-expo-fcm order as the cascade", () => {
@@ -45,7 +57,7 @@ test("deleteAccountCascade locks the users row before deleting session rows", ()
   // rows). Without it a concurrent account deletion + recovery-key commit deadlocked (40P01,
   // real round-5 adversarial repro). The retry behavior itself is unit-tested for real in
   // push/lockRetry.test.ts.
-  const body = methodBody("deleteAccountCascade");
+  const body = cascadeBody();
   const userLockAt = body.indexOf("FOR UPDATE");
   assert.notEqual(userLockAt, -1, "the cascade locks the users row up front");
   assert.ok(/SELECT id FROM users WHERE id[\s\S]{0,80}FOR UPDATE/.test(body.slice(Math.max(0, userLockAt - 120), userLockAt + 12)), "the lock is on the users row");
@@ -57,7 +69,7 @@ test("deleteAccountCascade locks the users row before deleting session rows", ()
 test("deleteAccountCascade takes the shared per-user push advisory lock before deleting rows", () => {
   // Without it a concurrent subscribe can pass its revalidation before the cascade and insert
   // after it — an orphaned push row with no user behind it (round-4 adversarial repro, 5/5).
-  const body = methodBody("deleteAccountCascade");
+  const body = cascadeBody();
   const lockAt = body.indexOf("lockPushLogout(tx, userId)");
   assert.notEqual(lockAt, -1, "the cascade takes the shared push lock");
   const firstDeleteAt = body.indexOf("tx.delete(");

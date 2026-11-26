@@ -1002,50 +1002,65 @@ export class DbStorage implements IStorage {
   }
 
   async deleteAccountCascade(userId: number): Promise<DeletedAccountPhotos> {
-    return await db.transaction(async (tx) => {
-      // The shared per-user push advisory key first: a subscribe in flight when the cascade
-      // starts must serialize with it — otherwise the revalidation passes before the delete
-      // and the insert lands after it, leaving a push row behind a deleted user (no FK).
-      // With the lock the subscribe either ends first (this delete removes its row) or fails
-      // its revalidation afterwards (the sessions are gone).
-      await lockPushLogout(tx, userId);
-      // The users row lock SECOND, before touching any other table — one global row-lock
-      // order with commitPendingRecoveryKey, which locks the users row (UPDATE) first and
-      // then deletes session rows. Without this the cascade locked session rows before the
-      // users row and a concurrent recovery-key commit deadlocked with it (40P01, real
-      // round-5 adversarial repro). The row itself is still deleted at the end.
-      await tx.execute(sql`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`);
-      // Fold the user's provider usage into '__deleted__' so daily limits never drop (architecture §2.12).
-      await tx.execute(sql`
-        INSERT INTO api_usage (day, user_id, kind, count)
-        SELECT day, ${DELETED_USAGE_USER}::text, kind, count FROM api_usage WHERE user_id = ${String(userId)}::text
-        ON CONFLICT (day, user_id, kind) DO UPDATE SET count = api_usage.count + EXCLUDED.count`);
-      await tx.delete(apiUsage).where(eq(apiUsage.user_id, String(userId)));
-      await tx.delete(careEvents).where(eq(careEvents.user_id, String(userId)));
-      await tx.delete(userAchievements).where(eq(userAchievements.user_id, String(userId)));
-      const timeline = await tx
-        .delete(plantPhotos)
-        .where(eq(plantPhotos.user_id, String(userId)))
-        .returning({ object_key: plantPhotos.object_key });
-      const deletedPlants = await tx
-        .delete(plants)
-        .where(eq(plants.user_id, String(userId)))
-        .returning({ photo_url: plants.photo_url });
-      await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.user_id, userId));
-      await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
-      await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
-      // connect-pg-simple's `session` table is not in the drizzle schema
-      // (drizzle-kit push would offer to drop it), so it is addressed with raw
-      // SQL. Every session of the user goes, not only the caller's cookie.
-      await tx.execute(sql`DELETE FROM "session" WHERE sess->>'userId' = ${String(userId)}`);
-      await tx.delete(users).where(eq(users.id, userId));
-      return { photo_urls: deletedPlants.map((p) => p.photo_url), object_keys: timeline.map((p) => p.object_key) };
-    });
+    return deleteAccountCascadeOn(db, userId);
   }
 
   async ping(): Promise<void> {
     await client`select 1`;
   }
+}
+
+/**
+ * The account-deletion cascade on a given database (DbStorage passes the app's; the
+ * lock-contention test passes one over a throwaway Unix-socket cluster).
+ *
+ * lockPushLogout's SET LOCAL lock_timeout = '3s' bounds every later lock wait of the
+ * transaction, so a concurrent holder of the users row or the push key for more than 3 s
+ * fails an attempt with 55P03. Retrying is safe: the cascade is one transaction (a failed
+ * attempt applies nothing) and its only input is the user id. Two attempts, not three: the
+ * worst case (3 s + 0.2 s + 3 s) stays under the KMP app's 10 s request deadline, so the
+ * app gets the server's answer instead of a client-side timeout.
+ */
+export async function deleteAccountCascadeOn(database: typeof db, userId: number): Promise<DeletedAccountPhotos> {
+  return await retryOnLockContention(() => database.transaction(async (tx) => {
+    // The shared per-user push advisory key first: a subscribe in flight when the cascade
+    // starts must serialize with it — otherwise the revalidation passes before the delete
+    // and the insert lands after it, leaving a push row behind a deleted user (no FK).
+    // With the lock the subscribe either ends first (this delete removes its row) or fails
+    // its revalidation afterwards (the sessions are gone).
+    await lockPushLogout(tx, userId);
+    // The users row lock SECOND, before touching any other table — one global row-lock
+    // order with commitPendingRecoveryKey, which locks the users row (UPDATE) first and
+    // then deletes session rows. Without this the cascade locked session rows before the
+    // users row and a concurrent recovery-key commit deadlocked with it (40P01, real
+    // round-5 adversarial repro). The row itself is still deleted at the end.
+    await tx.execute(sql`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`);
+    // Fold the user's provider usage into '__deleted__' so daily limits never drop (architecture §2.12).
+    await tx.execute(sql`
+      INSERT INTO api_usage (day, user_id, kind, count)
+      SELECT day, ${DELETED_USAGE_USER}::text, kind, count FROM api_usage WHERE user_id = ${String(userId)}::text
+      ON CONFLICT (day, user_id, kind) DO UPDATE SET count = api_usage.count + EXCLUDED.count`);
+    await tx.delete(apiUsage).where(eq(apiUsage.user_id, String(userId)));
+    await tx.delete(careEvents).where(eq(careEvents.user_id, String(userId)));
+    await tx.delete(userAchievements).where(eq(userAchievements.user_id, String(userId)));
+    const timeline = await tx
+      .delete(plantPhotos)
+      .where(eq(plantPhotos.user_id, String(userId)))
+      .returning({ object_key: plantPhotos.object_key });
+    const deletedPlants = await tx
+      .delete(plants)
+      .where(eq(plants.user_id, String(userId)))
+      .returning({ photo_url: plants.photo_url });
+    await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.user_id, userId));
+    await tx.delete(expoPushSubscriptions).where(eq(expoPushSubscriptions.user_id, userId));
+    await tx.delete(fcmPushSubscriptions).where(eq(fcmPushSubscriptions.user_id, userId));
+    // connect-pg-simple's `session` table is not in the drizzle schema
+    // (drizzle-kit push would offer to drop it), so it is addressed with raw
+    // SQL. Every session of the user goes, not only the caller's cookie.
+    await tx.execute(sql`DELETE FROM "session" WHERE sess->>'userId' = ${String(userId)}`);
+    await tx.delete(users).where(eq(users.id, userId));
+    return { photo_urls: deletedPlants.map((p) => p.photo_url), object_keys: timeline.map((p) => p.object_key) };
+  }), { maxAttempts: 2 });
 }
 
 export const storage = new DbStorage();

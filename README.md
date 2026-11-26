@@ -185,6 +185,10 @@ npm run dev            # dev server (API + Vite with HMR)
 | `npm run check` | Type check (`tsc`) |
 | `npm run db:push` | Sync the Drizzle schema with the DB — **use with caution, see below** |
 
+### Local staging (0.9)
+
+Local staging uses the disposable `gt-staging-pg` PostgreSQL container, the `gt-staging-minio` photo-storage container, and this dev server on `127.0.0.1:5100`. Setup, health checks, migrations, safe data reset, and the Android `-PgtBaseUrl=http://10.0.2.2:5100` override are documented in [docs/staging.md](docs/staging.md).
+
 ## Deployment
 
 A host-agnostic sequence:

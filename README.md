@@ -61,6 +61,18 @@ Source: [github.com/vivogf/greenthumb-mobile](https://github.com/vivogf/greenthu
 - **PWA** — installable as an app on Android/iOS/Desktop
 - **Russian and English** — automatic language detection, warm dark theme synced with system settings
 
+## Server changes in 0.9
+
+The 0.9 server API is additive and stays compatible with the store app (0.8.x), the legacy React Native client, and the current web client. The main server-side changes are:
+
+- **Smart watering** — a nullable `plants.snoozed_until` date, `POST /api/plants/:id/postpone`, and an opt-in `{"mode":"snooze"}` body for `POST /api/plants/postpone-all`. Without that body, postpone-all keeps the pre-0.9 behavior. Journal `postpone` entries are returned only when the client asks for them with `?include=postpone`; old clients never see the new event type. A recorded forward watering clears the snooze.
+- **Export/import** — `POST /api/import` and `POST /api/import/photos` restore exported plants, journal entries and photos with their original dates. Per-user import keys make repeated or interrupted imports idempotent.
+- **Languages** — push subscriptions, diagnosis and species identification accept the app's language codes. A missing push language keeps the old `ru` default; a present but unknown code falls back to `en`. Pl@ntNet receives its own supported language code; Korean is the only app language mapped to English because Pl@ntNet does not support it.
+- **Auth and push hardening** — logout removes push rows only for the caller's client kind (the bundled web client sends `{"client":"web"}`; an unmarked app logout removes Expo+FCM rows). Login answers only after the session row is saved. Subscribe, logout and account deletion serialize on per-account database locks with bounded waits; logout and deletion retry lock contention. One device token belongs to one account. Web-push endpoints are restricted to known browser push services; invalid rows stored before this validation are skipped, not deleted. Account deletion never returns raw database text.
+- **Photo storage configuration** — `R2_ENDPOINT` is an optional override for non-production S3-compatible storage. Production leaves it unset, so the endpoint is derived from `R2_ACCOUNT_ID` as before.
+
+Schema migrations added in 0.9 are additive: `011_plant_snooze.sql` and `012_import_keys.sql`. Production deployment notes are in [docs/deploy-0.9.md](docs/deploy-0.9.md).
+
 ## Architecture
 
 ```mermaid
@@ -85,7 +97,7 @@ flowchart LR
 
 - **Sessions** — `express-session` + the `session` table (connect-pg-simple), `httpOnly` cookie, extended on activity (rolling, 30 days)
 - **DB schema** — Drizzle ORM, `shared/schema.ts` (shared by client and server): `users`, `plants`, `push_subscriptions`, `expo_push_subscriptions`, `fcm_push_subscriptions`
-- **Photos** are stored in `photo_url` as base64 data URLs. *Known debt: move them to object storage (R2/S3) — base64 in a DB row bloats both the table and the traffic.*
+- **Photos** — new uploads go to object storage when R2 is configured; `photo_url` then holds the public object URL. Rows written before that may still hold base64 data URLs.
 
 ## API
 
@@ -106,7 +118,8 @@ All routes live under the `/api` prefix; unknown routes return `404`. Authentica
 | PATCH | `/api/plants/:id` | Edit a plant | session |
 | DELETE | `/api/plants/:id` | Delete a plant | session |
 | POST | `/api/plants/water-all` | Water all plants that are due | session |
-| POST | `/api/plants/postpone-all` | Postpone watering (last-watered date → yesterday) | session |
+| POST | `/api/plants/postpone-all` | Postpone due plants: legacy body keeps last-watered date → yesterday; `{"mode":"snooze"}` snoozes them to tomorrow | session |
+| POST | `/api/plants/:id/postpone` | Snooze one plant for 1–14 days and write a `postpone` journal entry | session |
 | GET | `/api/push/vapid-public-key` | Public VAPID key for Web Push subscription | none |
 | POST | `/api/push/subscribe` | Subscribe to Web Push | session |
 | DELETE | `/api/push/subscribe` | Unsubscribe from Web Push | session |

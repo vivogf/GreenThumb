@@ -117,7 +117,7 @@ All routes live under the `/api` prefix; unknown routes return `404`. Authentica
 | POST | `/api/plants` | Add a plant (photo is a base64 data URL in `photo_url`) | session |
 | PATCH | `/api/plants/:id` | Edit a plant | session |
 | DELETE | `/api/plants/:id` | Delete a plant | session |
-| POST | `/api/plants/water-all` | Water all plants that are due | session |
+| POST | `/api/plants/water-all` | `{}`: water the plants the server finds due, on the user's today. `{plant_ids, date}`: water exactly those own plants on that date, never moving a date back (`server/plants/waterAll.ts`) | session |
 | POST | `/api/plants/postpone-all` | Postpone due plants: legacy body keeps last-watered date → yesterday; `{"mode":"snooze"}` snoozes them to tomorrow | session |
 | POST | `/api/plants/:id/postpone` | Snooze one plant for 1–14 days and write a `postpone` journal entry | session |
 | GET | `/api/push/vapid-public-key` | Public VAPID key for Web Push subscription | none |

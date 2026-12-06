@@ -17,7 +17,8 @@ import { createStandaloneDiagnoseHandler } from "./diagnosis/standaloneRoute";
 import { createProgressHandler } from "./progress/route";
 import { createImportHandlers } from "./import/importRoute";
 import { createPostponeAllHandler, createPostponeHandler } from "./plants/postpone";
-import { plantsDueForWatering, userToday } from "./care/schedule";
+import { createWaterAllHandler } from "./plants/waterAll";
+import { userToday } from "./care/schedule";
 import { indexReminderData, reminderEligible, reminderFor } from "./push/reminders";
 import { notifTitle, plantCountText } from "./push/text";
 import { subscribeLanguage } from "./i18n/languages";
@@ -190,24 +191,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Session is checked inside the handler, before any validation or provider call.
   app.post("/api/species/identify", createIdentifyHandler({ store: storage }));
 
-  // Mass actions use the caller's local calendar date (users.timezone, NULL → Moscow).
-  // Due selection is the seasonal rule in server/care/schedule.ts.
-  async function setDuePlantsWatered(userId: number, dateFor: (today: string) => string, journal: boolean): Promise<number> {
-    const user = await storage.getUserById(userId);
-    const now = new Date();
-    const userPlants = await storage.getPlantsByUserId(String(userId));
-    const dueIds = plantsDueForWatering(userPlants, user, now).map((plant) => plant.id);
-    return storage.setLastWateredForUser(dueIds, userId, dateFor(userToday(user, now)), journal);
-  }
-
-  app.post("/api/plants/water-all", requireAuth, async (req: Request, res) => {
-    try {
-      const count = await setDuePlantsWatered(req.session.userId!, (today) => today, true);
-      res.json({ success: true, count });
-    } catch (error) {
-      plantRouteError(res, "Error watering all plants", error);
-    }
-  });
+  // No body or {}: the server picks the due plants (server/care/schedule.ts) on the user's today (users.timezone,
+  // NULL → Moscow). {plant_ids, date}: exactly those of the user's plants, on the client's tap date, never moving a
+  // date back; count = plants changed. Validation and rules: server/plants/waterAll.ts.
+  app.post("/api/plants/water-all", requireAuth, createWaterAllHandler({ store: storage }));
 
   // {"mode":"snooze"} snoozes due plants to tomorrow; no body or {} keeps the legacy fake watering (server/plants/postpone.ts).
   app.post("/api/plants/postpone-all", requireAuth, createPostponeAllHandler({ store: storage }));

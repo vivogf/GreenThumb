@@ -13,6 +13,7 @@ import { retryOnLockContention } from "./push/lockRetry";
 import type { SeasonMode } from "@shared/season/rule";
 import { CARE_DATE_FIELDS, inferCareEvents, lastDateAfterDelete, needsJournalCorrection, planCareJournal, recordsWatering, snoozeAfterPostponeDelete, type CursorKey, type JournalEvent } from "./journal/careEvents";
 import { findAppliedPostpone, type PostponeAllPlant, type PostponeAllStore, type PostponeInput, type PostponeResult, type PostponeStore } from "./plants/postpone";
+import { plantsToWaterOn } from "./plants/waterAll";
 import type { CareEventRow, DeleteEventResult, JournalStore } from "./journal/eventsRoute";
 import type { NewTimelinePhoto, TimelinePhotoRow, TimelineStore } from "./journal/photosRoute";
 import type { ImportedPhotoResult, ImportStore, ImportTx, NewImportedPhoto } from "./import/importRoute";
@@ -88,6 +89,8 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   deletePlantForUser(id: string, userId: number): Promise<DeletedPlant | null>;
   /** With journal=true a water event is recorded, and the snooze cleared, for each plant whose date moves forward. */
   setLastWateredForUser(ids: string[], userId: number, date: string, journal: boolean): Promise<number>;
+  /** water-all with the client's list and date: only dates that move forward change (server/plants/waterAll.ts). */
+  waterPlantsOnDate(ids: string[], userId: number, date: string): Promise<number>;
   getAllPlants(): Promise<Plant[]>;
   // Same as getAllPlants() but excludes photo_url (base64 blob, ~50-200 KB per
   // row). Used by the check-plants cron in routes.ts where the photo isn't
@@ -353,6 +356,30 @@ export class DbStorage implements IStorage {
         if (rows.length > 0) await tx.insert(careEvents).values(rows);
       }
       return updated.length;
+    });
+  }
+
+  async waterPlantsOnDate(ids: string[], userId: number, date: string): Promise<number> {
+    if (ids.length === 0) return 0;
+    const uid = String(userId);
+    return await db.transaction(async (tx) => {
+      const locked = await tx
+        .select({ id: plants.id, last_watered_date: plants.last_watered_date })
+        .from(plants)
+        .where(and(inArray(plants.id, ids), eq(plants.user_id, uid)))
+        // Same id order as every multi-plant lock (see setLastWateredForUser).
+        .orderBy(plants.id)
+        .for("update");
+      const targets = plantsToWaterOn(locked, date);
+      if (targets.length === 0) return 0;
+      await tx
+        .update(plants)
+        .set({ last_watered_date: date, snoozed_until: null })
+        .where(and(inArray(plants.id, targets), eq(plants.user_id, uid)));
+      await tx
+        .insert(careEvents)
+        .values(targets.map((plantId) => ({ plant_id: plantId, user_id: uid, type: "water" as const, occurred_on: date })));
+      return targets.length;
     });
   }
 

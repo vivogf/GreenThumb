@@ -185,6 +185,8 @@ npm run dev            # dev server (API + Vite with HMR)
 | `npm run check` | Type check (`tsc`) |
 | `npm run db:push` | Sync the Drizzle schema with the DB — **use with caution, see below** |
 
+Real-Postgres test of `waterPlantsOnDate` (skipped without the variable; the database name must contain `test`): `docker exec gt-staging-pg createdb -U postgres gt_test_094`, load the real schema with `docker exec gt-staging-pg sh -c 'pg_dump -U postgres --schema-only --no-owner --no-privileges greenthumb_staging | psql -U postgres -q -d gt_test_094'`, then `GT_TEST_PG_URL=postgres://<user>:<password>@127.0.0.1:5442/gt_test_094 node --import tsx --test server/plants/waterPlantsOnDate.pg.test.ts`.
+
 ### Local staging (0.9)
 
 Local staging uses the disposable `gt-staging-pg` PostgreSQL container, the `gt-staging-minio` photo-storage container, and this dev server on `127.0.0.1:5100`. Setup, health checks, migrations, safe data reset, and the Android `-PgtBaseUrl=http://10.0.2.2:5100` override are documented in [docs/staging.md](docs/staging.md).

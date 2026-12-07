@@ -6,9 +6,9 @@ import type { Request, Response } from "express";
 import { addDaysToDateString } from "@shared/care/userDate";
 import { snoozeDate } from "@shared/season/rule";
 import { isPlantId } from "./ownership";
-import { plantsDueForWatering, userToday, type SchedulePlant, type ScheduleUser } from "../care/schedule";
+import { dueWateringIds, type DueWateringStore } from "../care/schedule";
 import { recordsWatering } from "../journal/careEvents";
-import { logError } from "../logError";
+import { respondServerError } from "../logError";
 
 export const WATER_ALL_MAX_IDS = 500;
 /** The tap date may be at most this many days after the UTC today (a device zone ahead of UTC). */
@@ -41,9 +41,7 @@ export function plantsToWaterOn<P extends { id: string; last_watered_date: strin
   return plants.filter((p) => recordsWatering(p, { last_watered_date: date })).map((p) => p.id);
 }
 
-export interface WaterAllStore {
-  getUserById(id: number): Promise<ScheduleUser>;
-  getPlantsByUserId(userId: string): Promise<(Pick<SchedulePlant, "last_watered_date" | "water_frequency_days" | "snoozed_until"> & { id: string })[]>;
+export interface WaterAllStore extends DueWateringStore {
   setLastWateredForUser(ids: string[], userId: number, date: string, journal: boolean): Promise<number>;
   /**
    * One transaction: locks the owned plants among `ids` in id order, then for each one plantsToWaterOn
@@ -67,14 +65,12 @@ export function createWaterAllHandler(deps: { store: WaterAllStore; now?: () => 
         // Malformed ids cannot belong to any plant; dropping them keeps Postgres from throwing on the uuid column.
         count = await deps.store.waterPlantsOnDate(input.data.plant_ids.filter(isPlantId), userId, input.data.date);
       } else {
-        const user = await deps.store.getUserById(userId);
-        const dueIds = plantsDueForWatering(await deps.store.getPlantsByUserId(String(userId)), user, at).map((p) => p.id);
-        count = await deps.store.setLastWateredForUser(dueIds, userId, userToday(user, at), true);
+        const due = await dueWateringIds(deps.store, userId, at);
+        count = await deps.store.setLastWateredForUser(due.ids, userId, due.today, true);
       }
       res.json({ success: true, count });
     } catch (error) {
-      logError("Error watering all plants", error);
-      res.status(500).json({ error: "Internal server error" });
+      respondServerError(res, "Error watering all plants", error);
     }
   };
 }

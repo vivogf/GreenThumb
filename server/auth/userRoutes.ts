@@ -5,7 +5,7 @@ import { destroySessionNow, saveSessionNow } from "./saveSession";
 import { parseSeasonModeBody } from "./seasonMode";
 import { toPublicUser, type PublicUser } from "./publicUser";
 import { generateRecoveryKey, hashRecoveryKey } from "./recoveryKey";
-import { logError } from "../logError";
+import { logError, respondServerError } from "../logError";
 
 export interface UserRoutesStore extends LoginRecoveryStore {
   /** Stores only the hash of the key just issued. */
@@ -28,8 +28,7 @@ function sendNewKey(res: Response, user: PublicUser, key: string) {
 }
 
 function keyRouteError(res: Response, label: string, error: unknown) {
-  logError(label, error);
-  res.status(500).set("Cache-Control", "no-store").json({ error: "Internal server error" });
+  respondServerError(res.set("Cache-Control", "no-store"), label, error);
 }
 
 /**
@@ -222,8 +221,7 @@ export function registerUserRoutes(app: Express, deps: UserRoutesDeps): void {
       }
       res.json({ user: toPublicUser(user) });
     } catch (error) {
-      logError("Error updating season mode", error);
-      res.status(500).json({ error: "Internal server error" });
+      respondServerError(res, "Error updating season mode", error);
     }
   });
 }

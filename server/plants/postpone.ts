@@ -6,9 +6,9 @@ import type { Request, Response } from "express";
 import { addDaysToDateString, localDateInTz } from "@shared/care/userDate";
 import { snoozeDate } from "@shared/season/rule";
 import { PLANT_NOT_FOUND, requireOwnedPlant } from "./ownership";
-import { plantsDueForWatering, userToday, type SchedulePlant, type ScheduleUser } from "../care/schedule";
+import { dueWateringIds, plantsDueForWatering, type DueWateringPlant, type DueWateringStore } from "../care/schedule";
 import type { CareEventRow } from "../journal/eventsRoute";
-import { logError } from "../logError";
+import { respondServerError } from "../logError";
 
 export const POSTPONE_MIN_DAYS = 1;
 export const POSTPONE_MAX_DAYS = 14;
@@ -101,11 +101,6 @@ export type PostponeDeps = {
   now?: () => Date;
 };
 
-function serverError(res: Response, label: string, error: unknown) {
-  logError(label, error);
-  res.status(500).json({ error: "Internal server error" });
-}
-
 /** POST /api/plants/:id/postpone. Session, then ownership (404 like every per-plant route), then input. */
 export function createPostponeHandler(deps: PostponeDeps) {
   const now = deps.now ?? (() => new Date());
@@ -122,16 +117,14 @@ export function createPostponeHandler(deps: PostponeDeps) {
       if (!result) return res.status(404).json(PLANT_NOT_FOUND);
       res.json(result);
     } catch (error) {
-      serverError(res, "Error postponing plant", error);
+      respondServerError(res, "Error postponing plant", error);
     }
   };
 }
 
-export type PostponeAllPlant = Pick<SchedulePlant, "last_watered_date" | "water_frequency_days" | "snoozed_until"> & { id: string };
+export type PostponeAllPlant = DueWateringPlant;
 
-export interface PostponeAllStore {
-  getUserById(id: number): Promise<ScheduleUser>;
-  getPlantsByUserId(userId: string): Promise<PostponeAllPlant[]>;
+export interface PostponeAllStore extends DueWateringStore<PostponeAllPlant> {
   setLastWateredForUser(ids: string[], userId: number, date: string, journal: boolean): Promise<number>;
   /**
    * One transaction: for each owned plant that, re-read under a row lock, is still `stillDue` and snoozed
@@ -156,9 +149,7 @@ export function createPostponeAllHandler(deps: { store: PostponeAllStore; now?: 
       const mode = parsePostponeAllMode(req.body);
       if (!mode.ok) return res.status(400).json({ error: mode.error });
       const at = now();
-      const user = await deps.store.getUserById(userId);
-      const dueIds = plantsDueForWatering(await deps.store.getPlantsByUserId(String(userId)), user, at).map((p) => p.id);
-      const today = userToday(user, at);
+      const { ids: dueIds, user, today } = await dueWateringIds(deps.store, userId, at);
       const count =
         mode.data === "snooze"
           ? await deps.store.snoozePlantsForUser(dueIds, userId, today, addDaysToDateString(today, 1), (p) =>
@@ -168,7 +159,7 @@ export function createPostponeAllHandler(deps: { store: PostponeAllStore; now?: 
             await deps.store.setLastWateredForUser(dueIds, userId, addDaysToDateString(today, -1), false);
       res.json({ success: true, count });
     } catch (error) {
-      serverError(res, "Error postponing all plants", error);
+      respondServerError(res, "Error postponing all plants", error);
     }
   };
 }

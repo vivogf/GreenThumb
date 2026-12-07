@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { PLANT_NOT_FOUND, requireOwnedPlant } from "../plants/ownership";
 import { encodeCursor, isEventId, parseEventsQuery, parseNoteInput, type CareEventType, type CursorKey } from "./careEvents";
-import { logError } from "../logError";
+import { respondServerError } from "../logError";
 
 export const EVENT_NOT_FOUND = Object.freeze({ error: "Event not found" });
 
@@ -47,11 +47,6 @@ export type JournalDeps = {
   now?: () => Date;
 };
 
-function serverError(res: Response, label: string, error: unknown) {
-  logError(label, error);
-  res.status(500).json({ error: "Internal server error" });
-}
-
 export function createJournalHandlers(deps: JournalDeps) {
   const now = deps.now ?? (() => new Date());
 
@@ -84,7 +79,7 @@ export function createJournalHandlers(deps: JournalDeps) {
       const nextCursor = rows.length > query.data.limit && last ? encodeCursor(last) : null;
       res.json({ events, nextCursor });
     } catch (error) {
-      serverError(res, "Error listing care events", error);
+      respondServerError(res, "Error listing care events", error);
     }
   }
 
@@ -97,7 +92,7 @@ export function createJournalHandlers(deps: JournalDeps) {
       const event = await deps.store.insertNote(owned.plantId, owned.userId, parsed.data.note, parsed.data.occurred_on);
       res.status(201).json(event);
     } catch (error) {
-      serverError(res, "Error creating note", error);
+      respondServerError(res, "Error creating note", error);
     }
   }
 
@@ -116,7 +111,7 @@ export function createJournalHandlers(deps: JournalDeps) {
       if (result.plant === null) return res.status(204).end();
       res.json(result.plant);
     } catch (error) {
-      serverError(res, "Error deleting care event", error);
+      respondServerError(res, "Error deleting care event", error);
     }
   }
 

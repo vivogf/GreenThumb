@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_TIMEZONE,
   addDaysToDateString,
-  isWaterDue,
   localDateInTz,
   localDateString,
   normalizeCareDate,
   parseCareDate,
 } from "./userDate";
+import { isWaterDueForUser } from "../season/forUser";
 
 test("default timezone is Europe/Moscow", () => {
   assert.equal(DEFAULT_TIMEZONE, "Europe/Moscow");
@@ -52,12 +52,15 @@ test("addDaysToDateString crosses month and year boundaries", () => {
   assert.equal(addDaysToDateString("2026-10-26", 30), "2026-11-25");
 });
 
-test("isWaterDue compares calendar dates, legacy ISO values included", () => {
-  assert.equal(isWaterDue("2026-10-19", 7, "2026-10-26"), true);
-  assert.equal(isWaterDue("2026-10-20", 7, "2026-10-26"), false);
-  assert.equal(isWaterDue("2026-09-26", 7, "2026-10-26"), true);
-  assert.equal(isWaterDue("2026-10-19T21:00:00.000Z", 7, "2026-10-26"), true);
-  assert.equal(isWaterDue("not a date", 7, "2026-10-26"), false);
+test("isWaterDueForUser compares calendar dates, legacy ISO values included", () => {
+  // Season off: the plain interval, so only the date handling is under test.
+  const user = { season_mode: "off" };
+  const due = (last: string) => isWaterDueForUser({ last_watered_date: last, water_frequency_days: 7 }, user, "2026-10-26");
+  assert.equal(due("2026-10-19"), true);
+  assert.equal(due("2026-10-20"), false);
+  assert.equal(due("2026-09-26"), true);
+  assert.equal(due("2026-10-19T21:00:00.000Z"), true);
+  assert.equal(due("not a date"), false);
 });
 
 test("localDateString formats a Date with its local fields", () => {

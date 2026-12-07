@@ -44,6 +44,7 @@ export function createLogoutHandler({ store }: { store: LogoutStore }) {
     }
     req.session.destroy((err) => {
       if (err) {
+        logError("Logout: session destroy failed", err);
         return res.status(500).json({ error: "Could not log out" });
       }
       if (userId == null) {

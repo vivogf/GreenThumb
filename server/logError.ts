@@ -1,3 +1,5 @@
+import type { Response } from "express";
+
 /**
  * Error logging without values. A PostgresError's message and its enumerable
  * detail/where/hint/constraint fields can carry row values (recovery keys among
@@ -24,4 +26,13 @@ export function errorLabel(error: unknown): string {
 /** console.error(`${context}: ${errorLabel(error)}`). Keep `context` a fixed string with no user data. */
 export function logError(context: string, error: unknown): void {
   console.error(`${context}: ${errorLabel(error)}`);
+}
+
+/** The body of every 500 answer. Routes that log their own way send it directly. */
+export const SERVER_ERROR_BODY = Object.freeze({ error: "Internal server error" });
+
+/** The one 500 answer: logError(label, error), then {"error":"Internal server error"}. */
+export function respondServerError(res: Response, label: string, error: unknown): void {
+  logError(label, error);
+  res.status(500).json(SERVER_ERROR_BODY);
 }

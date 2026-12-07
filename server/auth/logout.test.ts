@@ -207,6 +207,14 @@ test("a failing session destroy answers 500 and never reaches the delete", async
   assert.equal(indexOf("deletePushRows"), -1, "no delete when the session survived");
 });
 
+test("a failing session destroy is logged by name and code, never by message", async () => {
+  const cookie = await loginAs(10);
+  failDestroy = true;
+  const r = await call("POST", "/api/auth/logout", cookie);
+  assert.equal(r.status, 500);
+  assert.deepEqual(logs, ["Logout: session destroy failed: Error"]);
+});
+
 test("the delete is one unconditional store call, no lookups first", async () => {
   const cookie = await loginAs(9);
   calls = [];

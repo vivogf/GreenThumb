@@ -5,7 +5,7 @@ import { removePhotoObjects, type PhotoObjectStore } from "../photos/photoChange
 import { isEventId } from "./careEvents";
 import type { CareEventRow } from "./eventsRoute";
 import { parsePhotoInput } from "./photoInput";
-import { logError } from "../logError";
+import { respondServerError } from "../logError";
 
 export const PHOTO_NOT_FOUND = Object.freeze({ error: "Photo not found" });
 
@@ -37,11 +37,6 @@ export type TimelineDeps = {
   now?: () => Date;
 };
 
-function serverError(res: Response, label: string, error: unknown) {
-  logError(label, error);
-  res.status(500).json({ error: "Internal server error" });
-}
-
 export function createTimelineHandlers(deps: TimelineDeps) {
   const now = deps.now ?? (() => new Date());
 
@@ -66,7 +61,7 @@ export function createTimelineHandlers(deps: TimelineDeps) {
       if (!owned) return;
       res.json({ photos: await deps.store.listPhotos(owned.plantId) });
     } catch (error) {
-      serverError(res, "Error listing plant photos", error);
+      respondServerError(res, "Error listing plant photos", error);
     }
   }
 
@@ -92,7 +87,7 @@ export function createTimelineHandlers(deps: TimelineDeps) {
       }
       res.status(201).json({ ...created.photo, event: created.event });
     } catch (error) {
-      serverError(res, "Error adding plant photo", error);
+      respondServerError(res, "Error adding plant photo", error);
     }
   }
 
@@ -108,7 +103,7 @@ export function createTimelineHandlers(deps: TimelineDeps) {
       await removePhotoObjects(deps.photos().store, [deleted.object_key]);
       res.status(204).end();
     } catch (error) {
-      serverError(res, "Error deleting plant photo", error);
+      respondServerError(res, "Error deleting plant photo", error);
     }
   }
 

@@ -6,7 +6,8 @@ import { randomUUID } from "node:crypto";
 import express from "express";
 import { jsonBodyParser, jsonErrorHandler } from "../http";
 import { MemoryUsageStore, utcDay } from "../species/usage";
-import { DEFAULT_DIAGNOSIS_USER_DAILY_LIMIT, DIAGNOSIS_DEADLINE_MS, createDiagnoseHandler, diagnosisUserDailyLimit, type DiagnoseStore } from "./route";
+import { DEFAULT_DIAGNOSIS_USER_DAILY_LIMIT, DIAGNOSIS_DEADLINE_MS, createDiagnoseHandler, type DiagnoseStore } from "./route";
+import { diagnosisLimits } from "./limits";
 import { createOpenAIDiagnosisProvider } from "./openai";
 import { createDiagnosisProvider } from "./provider";
 import { DiagnosisNotApplicableError, DiagnosisUnavailableError, type DiagnosisProvider, type DiagnosisRequest } from "./types";
@@ -306,8 +307,8 @@ test("daily limit: only 200s count, 429 daily_limit without a provider call, per
 
 test("the default limit is 10", async () => {
   assert.equal(DEFAULT_DIAGNOSIS_USER_DAILY_LIMIT, 10);
-  assert.equal(diagnosisUserDailyLimit({}), 10);
-  assert.equal(diagnosisUserDailyLimit({ DIAGNOSIS_USER_DAILY_LIMIT: "abc" }), 10);
+  assert.equal(diagnosisLimits({}).userLimit, 10);
+  assert.equal(diagnosisLimits({ DIAGNOSIS_USER_DAILY_LIMIT: "abc" }).userLimit, 10);
   for (let i = 0; i < 10; i++) assert.equal((await post(PLANT_A, valid)).status, 200);
   assert.equal((await post(PLANT_A, valid)).status, 429);
   assert.equal(count(A), 10);

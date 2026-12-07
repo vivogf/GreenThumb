@@ -11,6 +11,7 @@ import type { PushSubscription } from "@shared/schema";
 import { reminderFor, type ReminderContext } from "./reminders";
 import { notifTitle, plantCountText } from "./text";
 import { sendWebPushIfAllowed } from "./endpointAllowlist";
+import { logError } from "../logError";
 
 export interface WebCronBatchDeps {
   /** The raw sender — webpush.sendNotification in production, a spy in tests. */
@@ -24,6 +25,10 @@ export interface WebCronBatchResult {
   sent: string[];
   /** Users successfully pushed — the caller persists last_notified_date for them. */
   notified: number[];
+  /** Rows whose send threw (the 410/404 rows among them). */
+  failed: number;
+  /** Rows skipped by the endpoint allowlist. */
+  skipped: number;
 }
 
 export async function sendWebReminderBatch(
@@ -35,6 +40,7 @@ export async function sendWebReminderBatch(
   const sent: string[] = [];
   const notified: number[] = [];
   let skippedInvalidEndpoints = 0;
+  let failed = 0;
 
   for (const subscription of subscriptions) {
     if (expoUserIds.has(subscription.user_id)) continue;
@@ -74,10 +80,16 @@ export async function sendWebReminderBatch(
       sent.push(`User ${subscription.user_id}: ${body}`);
       notified.push(subscription.user_id);
     } catch (err: any) {
+      failed++;
       console.error(`Failed to send notification to user ${subscription.user_id}: ${err?.statusCode ?? err?.name ?? "Error"}`);
-      // Remove invalid subscriptions
+      // Remove invalid subscriptions. A failed delete must not end the cron tick: the
+      // FCM and Expo passes and the notified marks still run after this batch.
       if (err.statusCode === 410) {
-        await deps.deleteSubscription(subscription.user_id);
+        try {
+          await deps.deleteSubscription(subscription.user_id);
+        } catch (deleteErr) {
+          logError("Failed to delete stale web-push subscription", deleteErr);
+        }
       }
     }
   }
@@ -86,5 +98,5 @@ export async function sendWebReminderBatch(
     deps.log(`Web-push: skipping stored endpoints for ${skippedInvalidEndpoints} user(s) rejected by the endpoint allowlist`);
   }
 
-  return { sent, notified };
+  return { sent, notified, failed, skipped: skippedInvalidEndpoints };
 }

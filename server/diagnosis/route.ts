@@ -7,6 +7,7 @@ import { diagnosisLimitScope, diagnosisLimits } from "./limits";
 import { CONTEXT_EVENT_LIMIT, buildDiagnosisContext, type PromptEvent, type PromptPlant } from "./prompt";
 import { DIAGNOSIS_DEADLINE_MS, DIAGNOSIS_UNAVAILABLE, limitReachedBody, errorLabel, respondWithDiagnosis } from "./run";
 import type { DiagnosisProvider } from "./types";
+import { SERVER_ERROR_BODY } from "../logError";
 
 export { DEFAULT_DIAGNOSIS_USER_DAILY_LIMIT } from "./limits";
 export { DAILY_LIMIT, DIAGNOSIS_DEADLINE_MS, DIAGNOSIS_UNAVAILABLE } from "./run";
@@ -25,10 +26,6 @@ export interface DiagnoseDeps {
   now?: () => Date;
   deadlineMs?: () => number;
   log?: (line: string) => void;
-}
-
-export function diagnosisUserDailyLimit(env: NodeJS.ProcessEnv): number {
-  return diagnosisLimits(env).userLimit;
 }
 
 /**
@@ -53,7 +50,7 @@ export function createDiagnoseHandler(deps: DiagnoseDeps) {
       plant = await requireOwnedPlant(deps.store.getPlantForUser.bind(deps.store), req.params.id, userId);
     } catch (error) {
       log(`diagnosis: plant lookup failed (${errorLabel(error)})`);
-      res.status(500).json({ error: "Internal server error" });
+      res.status(500).json(SERVER_ERROR_BODY);
       return;
     }
     if (!plant) {

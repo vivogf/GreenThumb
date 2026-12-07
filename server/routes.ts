@@ -28,12 +28,16 @@ import { createLogoutHandler } from "./auth/logout";
 import { isSubscribeSessionGone } from "./push/subscriptionQueries";
 import { isAllowedWebPushEndpoint, sendWebPushIfAllowed } from "./push/endpointAllowlist";
 import { sendWebReminderBatch } from "./push/webCronBatch";
+import { sendExpoReminderBatch, type ExpoReminder } from "./push/expoCronBatch";
+import { cronSummaryLine, settleWithDeadline } from "./push/cronSummary";
+import { log } from "./app";
 import { createTestNotificationHandler } from "./push/testNotification";
+import { subscriptionStatusHandler, unsubscribeHandler } from "./push/subscriptionRoutes";
 import webpush from "web-push";
 import { Expo } from "expo-server-sdk";
 import { getApps, initializeApp, cert, type App } from "firebase-admin/app";
 import { getMessaging, type Messaging } from "firebase-admin/messaging";
-import { logError } from "./logError";
+import { logError, respondServerError } from "./logError";
 import { createDeleteAccountHandler } from "./auth/deleteAccount";
 
 const expo = new Expo();
@@ -67,17 +71,6 @@ function fcmMessaging(): Messaging | null {
 
 configureVapid(process.env, (subject, publicKey, privateKey) => webpush.setVapidDetails(subject, publicKey, privateKey));
 
-// Resolve with `null` if `p` hasn't settled within `ms`. A rejection still
-// surfaces (Promise.allSettled swallows it) — the cap only trims a hung
-// promise so the cron tick never outlasts the next hourly one. firebase-admin
-// has its own 15 s HTTP timeout on FCM sends, so this is belt-and-suspenders.
-function withDeadlineCap(p: Promise<unknown>, ms: number): Promise<unknown | null> {
-  return Promise.race([
-    p,
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
-  ]);
-}
-
 function requireAuth(req: Request, res: Response, next: NextFunction) {
   if (!req.session?.userId) {
     return res.status(401).json({ error: "Authentication required" });
@@ -103,11 +96,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return user?.timezone ?? null;
   }
 
-  function plantRouteError(res: Response, label: string, error: unknown) {
-    logError(label, error);
-    res.status(500).json({ error: "Internal server error" });
-  }
-
   function photoContext() {
     const runtime = getPhotoRuntime();
     return { store: runtime?.store ?? null, publicBaseUrl: runtime?.publicBaseUrl ?? null };
@@ -118,7 +106,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     userTimezone,
     preparePhoto: (incoming) => preparePhotoChange(incoming, null, photoContext()),
     removePhotos: (keys) => removePhotoObjects(photoContext().store, keys),
-    onError: plantRouteError,
+    onError: respondServerError,
   }));
 
   app.get("/api/plants", requireAuth, async (req: Request, res) => {
@@ -127,7 +115,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userPlants = await storage.getPlantsByUserId(String(userId));
       res.json(userPlants);
     } catch (error) {
-      plantRouteError(res, "Error listing plants", error);
+      respondServerError(res, "Error listing plants", error);
     }
   });
 
@@ -168,7 +156,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await removePhotoObjects(photos.store, [change.obsoleteKey]);
       res.json(plant);
     } catch (error) {
-      plantRouteError(res, "Error updating plant", error);
+      respondServerError(res, "Error updating plant", error);
     }
   });
 
@@ -184,7 +172,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       await removePhotoObjects(photos.store, [keyForPhotoUrl(deleted.photo_url, photos.publicBaseUrl), ...deleted.object_keys]);
       res.json({ success: true });
     } catch (error) {
-      plantRouteError(res, "Error deleting plant", error);
+      respondServerError(res, "Error deleting plant", error);
     }
   });
 
@@ -263,31 +251,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (isSubscribeSessionGone(error)) {
         return res.status(401).json({ error: "Authentication required" });
       }
-      console.error(`Push subscribe error for user ${req.session.userId}: ${error?.code ?? error?.name ?? "Error"}`);
+      logError("Push subscribe error", error);
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.delete("/api/push/subscribe", requireAuth, async (req: Request, res) => {
-    try {
-      const userId = req.session.userId!;
-      await storage.deletePushSubscription(userId);
-      res.json({ success: true });
-    } catch (error: any) {
-      logError("Push unsubscribe error", error);
-      res.status(400).json({ error: error.message });
-    }
-  });
-
-  app.get("/api/push/subscription", requireAuth, async (req: Request, res) => {
-    try {
-      const userId = req.session.userId!;
-      const subscription = await storage.getPushSubscriptionByUserId(userId);
-      res.json({ subscribed: !!subscription });
-    } catch (error: any) {
-      res.status(400).json({ error: error.message });
-    }
-  });
+  app.delete("/api/push/subscribe", requireAuth, unsubscribeHandler(
+    "Push unsubscribe error", (userId) => storage.deletePushSubscription(userId), { success: true }));
+  app.get("/api/push/subscription", requireAuth, subscriptionStatusHandler(
+    "Push subscription status error", (userId) => storage.getPushSubscriptionByUserId(userId)));
 
   // Expo push subscription endpoints (mobile app)
   app.post("/api/push/subscribe-expo", requireAuth, async (req: Request, res) => {
@@ -304,31 +276,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (isSubscribeSessionGone(error)) {
         return res.status(401).json({ error: "Authentication required" });
       }
-      console.error(`Expo subscribe error for user ${req.session.userId}: ${error?.code ?? error?.name ?? "Error"}`);
+      logError("Expo subscribe error", error);
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.delete("/api/push/subscribe-expo", requireAuth, async (req: Request, res) => {
-    try {
-      const userId = req.session.userId!;
-      await storage.deleteExpoPushSubscription(userId);
-      res.json({ ok: true });
-    } catch (error: any) {
-      logError("Expo unsubscribe error", error);
-      res.status(400).json({ error: error.message });
-    }
-  });
-
-  app.get("/api/push/expo-subscription", requireAuth, async (req: Request, res) => {
-    try {
-      const userId = req.session.userId!;
-      const token = await storage.getExpoPushSubscriptionByUserId(userId);
-      res.json({ subscribed: !!token });
-    } catch (error: any) {
-      res.status(400).json({ error: error.message });
-    }
-  });
+  app.delete("/api/push/subscribe-expo", requireAuth, unsubscribeHandler(
+    "Expo unsubscribe error", (userId) => storage.deleteExpoPushSubscription(userId), { ok: true }));
+  app.get("/api/push/expo-subscription", requireAuth, subscriptionStatusHandler(
+    "Expo subscription status error", (userId) => storage.getExpoPushSubscriptionByUserId(userId)));
 
   // FCM push subscription endpoints (KMP app)
   app.post("/api/push/subscribe-fcm", requireAuth, async (req: Request, res) => {
@@ -348,31 +304,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (isSubscribeSessionGone(error)) {
         return res.status(401).json({ error: "Authentication required" });
       }
-      console.error(`FCM subscribe error for user ${req.session.userId}: ${error?.code ?? error?.name ?? "Error"}`);
+      logError("FCM subscribe error", error);
       res.status(400).json({ error: error.message });
     }
   });
 
-  app.delete("/api/push/subscribe-fcm", requireAuth, async (req: Request, res) => {
-    try {
-      const userId = req.session.userId!;
-      await storage.deleteFcmPushSubscription(userId);
-      res.json({ ok: true });
-    } catch (error: any) {
-      logError("FCM unsubscribe error", error);
-      res.status(400).json({ error: error.message });
-    }
-  });
-
-  app.get("/api/push/fcm-subscription", requireAuth, async (req: Request, res) => {
-    try {
-      const userId = req.session.userId!;
-      const sub = await storage.getFcmPushSubscriptionByUserId(userId);
-      res.json({ subscribed: !!sub });
-    } catch (error: any) {
-      res.status(400).json({ error: error.message });
-    }
-  });
+  app.delete("/api/push/subscribe-fcm", requireAuth, unsubscribeHandler(
+    "FCM unsubscribe error", (userId) => storage.deleteFcmPushSubscription(userId), { ok: true }));
+  app.get("/api/push/fcm-subscription", requireAuth, subscriptionStatusHandler(
+    "FCM subscription status error", (userId) => storage.getFcmPushSubscriptionByUserId(userId)));
 
   // Delete account: server/auth/deleteAccount.ts.
   app.delete("/api/auth/account", requireAuth, createDeleteAccountHandler({
@@ -401,6 +341,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Check plants and send notifications (protected with API key for cron jobs)
   app.post("/api/push/check-plants", createPushCheckGate(), async (req: Request, res) => {
     try {
+      const startedAt = Date.now();
       // The slim variant (no photo_url): the cron needs only names and care dates.
       const plants = await storage.getAllPlantsForCron();
       const subscriptions = await storage.getAllPushSubscriptions();
@@ -426,6 +367,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Promises of the fire-and-forget FCM sends, awaited (with a cap)
       // before the last_notified_date write below.
       const fcmSendPromises: Promise<void>[] = [];
+      let fcmFailed = 0;
 
       // Rows whose endpoint fails the allowlist can only predate the validator: they are
       // skipped without a request and counted into one aggregated URL-free log line —
@@ -486,6 +428,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
                   fcmDoneUserIds.add(sub.user_id);
                 })
                 .catch((err: any) => {
+                  fcmFailed++;
                   console.error(`FCM send error for user ${sub.user_id}: ${err?.errorInfo?.code || err?.code || err?.name || 'Error'}`);
                   const code = err?.errorInfo?.code || err?.code || '';
                   if (code.includes('registration-token-not-registered') || code.includes('invalid-registration-token') || code === 'messaging/invalid-argument') {
@@ -506,56 +449,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Wait (capped) for the fire-and-forget sends above to settle, so the
         // delivered set is populated before the dedup write at the end of the
         // tick and before the Expo loop picks the skip-set up.
-        await withDeadlineCap(Promise.allSettled(fcmSendPromises), 30000);
+        // The cap (30 s) writes one warn line with the number of unfinished sends.
+        await settleWithDeadline(fcmSendPromises, 30000, (line) => console.warn(line));
       }
 
-      // Also send Expo push notifications to mobile subscribers.
-      const expoMessages: Parameters<typeof expo.sendPushNotificationsAsync>[0] = [];
-      // Parallel array so we can map send results back to user_ids for marking.
-      const expoMessageUserIds: number[] = [];
-
+      // Also send Expo push notifications to mobile subscribers. The send and the
+      // DeviceNotRegistered cleanup live in server/push/expoCronBatch.ts.
+      const expoReminders: ExpoReminder[] = [];
       for (const sub of expoSubs) {
         if (!Expo.isExpoPushToken(sub.expo_push_token)) continue;
         if (fcmDoneUserIds.has(sub.user_id)) continue;
         const reminder = reminderFor(sub, reminderCtx);
         if (!reminder) continue;
-        expoMessages.push({
-          to: sub.expo_push_token,
-          sound: 'default',
-          title: notifTitle(reminder.lang),
-          body: plantCountText(reminder.count, reminder.lang),
+        expoReminders.push({
+          userId: sub.user_id,
+          message: {
+            to: sub.expo_push_token,
+            sound: 'default',
+            title: notifTitle(reminder.lang),
+            body: plantCountText(reminder.count, reminder.lang),
+          },
         });
-        expoMessageUserIds.push(sub.user_id);
       }
 
-      if (expoMessages.length > 0) {
-        const chunks = expo.chunkPushNotifications(expoMessages);
-        let cursor = 0;
-        for (const chunk of chunks) {
-          try {
-            const tickets = await expo.sendPushNotificationsAsync(chunk);
-            tickets.forEach((ticket, i) => {
-              const userId = expoMessageUserIds[cursor + i];
-              if (ticket.status === 'error') {
-                console.error(`Expo push error for user ${userId}: ${ticket.details?.error ?? 'error'}`);
-                if (ticket.details?.error === 'DeviceNotRegistered') {
-                  // Token is invalid — clean up
-                  const sub = expoSubs.find(s => s.expo_push_token === chunk[i].to);
-                  if (sub) storage.deleteExpoPushSubscription(sub.user_id);
-                }
-              } else {
-                notifiedUserIds.add(userId);
-              }
-            });
-          } catch (err) {
-            console.error(`Expo chunk send error: ${(err as any)?.code ?? (err as any)?.name ?? 'Error'}`);
-            // Whole chunk failed — those users are NOT marked notified. With
-            // the hourly window the next tick won't re-match them, so they
-            // miss today's reminder (acceptable: transient Expo error).
-          }
-          cursor += chunk.length;
-        }
-        notificationsSent.push(`Expo: sent to ${expoMessages.length} mobile subscriber(s)`);
+      const expoBatch = await sendExpoReminderBatch(expoReminders, {
+        chunk: (messages) => expo.chunkPushNotifications(messages),
+        send: (chunk) => expo.sendPushNotificationsAsync(chunk),
+        deleteSubscription: (userId) => storage.deleteExpoPushSubscription(userId),
+      });
+      for (const id of expoBatch.notified) notifiedUserIds.add(id);
+      if (expoReminders.length > 0) {
+        notificationsSent.push(`Expo: sent to ${expoReminders.length} mobile subscriber(s)`);
       }
 
       // Persist "notified today" flag in the *user's own* timezone so the
@@ -569,9 +493,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      if (fcmDoneUserIds.size > 0) {
-        console.log(`FCM cron branch: ${fcmDoneUserIds.size} user(s) delivered this tick`);
-      }
+      // One summary line per tick: counters only, no user ids, tokens or endpoints.
+      log(cronSummaryLine({
+        web: { sent: webBatch.notified.length, failed: webBatch.failed, skipped: webBatch.skipped },
+        fcm: { sent: fcmDoneUserIds.size, failed: fcmFailed },
+        expo: { sent: expoBatch.sent, failed: expoBatch.failed },
+        marked: notifiedUserIds.size,
+        ms: Date.now() - startedAt,
+      }), "cron");
 
       res.json({ success: true, notificationsSent, marked: notifiedUserIds.size });
     } catch (error: any) {

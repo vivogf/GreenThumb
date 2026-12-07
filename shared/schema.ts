@@ -30,9 +30,6 @@ export const users = pgTable("users", {
 });
 
 export type User = typeof users.$inferSelect;
-export const insertUserSchema = createInsertSchema(users)
-  .omit({ id: true, created_at: true, recovery_key_hash: true, pending_recovery_key_hash: true });
-export type InsertUser = z.infer<typeof insertUserSchema>;
 
 export const plants = pgTable("plants", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -81,11 +78,6 @@ export const insertPlantSchema = createInsertSchema(plants)
   });
 
 export type InsertPlant = z.infer<typeof insertPlantSchema>;
-
-// Full schema for backend (with user_id)
-export const insertPlantWithUserSchema = insertPlantSchema.extend({
-  user_id: z.string(),
-});
 
 // Push subscriptions table for web push notifications
 export const pushSubscriptions = pgTable("push_subscriptions", {

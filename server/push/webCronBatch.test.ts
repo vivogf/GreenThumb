@@ -144,3 +144,45 @@ test("a generic send failure neither deletes nor notifies", async () => {
   assert.equal(deleteCalls.length, 0);
   assert.equal(result.notified.length, 0);
 });
+
+test("a failed subscription delete after 410 is logged and does not stop the batch", async (t) => {
+  const errorLines: string[] = [];
+  t.mock.method(console, "error", (line: string) => { errorLines.push(line); });
+  const sendCalls: string[] = [];
+  const gone: any = new Error("gone");
+  gone.statusCode = 410;
+  const rows = [
+    row(7, "https://fcm.googleapis.com/fcm/send/abc"),
+    row(8, "https://updates.push.services.mozilla.com/wpush/v2/xyz"),
+  ];
+  const result = await sendWebReminderBatch(rows, new Set(), makeCtx(rows), {
+    send: async (subscription: any) => {
+      sendCalls.push(subscription.endpoint);
+      if (subscription.endpoint.includes("fcm.googleapis.com")) throw gone;
+    },
+    deleteSubscription: async () => { throw new Error("db down"); },
+    log: () => {},
+  });
+  assert.equal(sendCalls.length, 2, "the next row is still sent");
+  assert.deepEqual(result.notified, [8]);
+  assert.equal(result.failed, 1);
+  assert.ok(errorLines.some((l) => l.startsWith("Failed to delete stale web-push subscription")), errorLines.join(" | "));
+});
+
+test("the batch counts sent, failed and skipped rows", async () => {
+  const rows = [
+    row(7, "https://fcm.googleapis.com/fcm/send/abc"),
+    row(8, "http://169.254.169.254/latest"),
+    row(9, "https://updates.push.services.mozilla.com/wpush/v2/xyz"),
+  ];
+  const result = await sendWebReminderBatch(rows, new Set(), makeCtx(rows), {
+    send: async (subscription: any) => {
+      if (subscription.endpoint.includes("mozilla")) throw new Error("network down");
+    },
+    deleteSubscription: async () => {},
+    log: () => {},
+  });
+  assert.equal(result.notified.length, 1);
+  assert.equal(result.failed, 1);
+  assert.equal(result.skipped, 1);
+});

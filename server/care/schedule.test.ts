@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   addMonthsToDateString,
   careDueOn,
+  dueWateringIds,
   plantsDueForWatering,
   plantsNeedingCare,
   userToday,
@@ -123,4 +124,24 @@ test("a snoozed plant's fertilizing is still due (snooze affects watering only)"
     "2026-01-20",
   );
   assert.deepEqual(due, { water: false, fertilize: true, repot: false, prune: false });
+});
+
+test("dueWateringIds: the user's own due plants, the user and their today", async () => {
+  const user = { timezone: "Pacific/Kiritimati", season_mode: "off" };
+  const at = new Date("2026-12-06T19:07:00Z"); // already 2026-12-07 in Kiritimati (+14)
+  const asked: Array<number | string> = [];
+  const store = {
+    async getUserById(id: number) { asked.push(id); return user; },
+    async getPlantsByUserId(id: string) {
+      asked.push(id);
+      return [
+        { id: "due", last_watered_date: "2026-12-04", water_frequency_days: 3, snoozed_until: null },
+        { id: "not-yet", last_watered_date: "2026-12-05", water_frequency_days: 3, snoozed_until: null },
+        { id: "snoozed", last_watered_date: "2026-12-01", water_frequency_days: 3, snoozed_until: "2026-12-08" },
+      ];
+    },
+  };
+  const due = await dueWateringIds(store, 7, at);
+  assert.deepEqual(due, { ids: ["due"], user, today: "2026-12-07" });
+  assert.deepEqual(asked, [7, "7"]);
 });

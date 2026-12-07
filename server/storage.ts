@@ -91,8 +91,7 @@ export interface IStorage extends UsageStore, UsageCounter, JournalStore, Timeli
   setLastWateredForUser(ids: string[], userId: number, date: string, journal: boolean): Promise<number>;
   /** water-all with the client's list and date: only dates that move forward change (server/plants/waterAll.ts). */
   waterPlantsOnDate(ids: string[], userId: number, date: string): Promise<number>;
-  getAllPlants(): Promise<Plant[]>;
-  // Same as getAllPlants() but excludes photo_url (base64 blob, ~50-200 KB per
+  // All plants without photo_url (base64 blob, ~50-200 KB per
   // row). Used by the check-plants cron in routes.ts where the photo isn't
   // needed — pulling it every 5 minutes blew through Neon's 5 GB/mo
   // data-transfer quota in late April 2026.
@@ -775,10 +774,6 @@ export class DbStorage implements IStorage {
       .select({ achievement_id: userAchievements.achievement_id, unlocked_at: userAchievements.unlocked_at })
       .from(userAchievements)
       .where(eq(userAchievements.user_id, uid));
-  }
-
-  async getAllPlants(): Promise<Plant[]> {
-    return await db.select().from(plants);
   }
 
   async getAllPlantsForCron(): Promise<CronPlant[]> {

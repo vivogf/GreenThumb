@@ -71,6 +71,27 @@ export function plantsDueForWatering<P extends Pick<SchedulePlant, "last_watered
   return plants.filter((p) => isWaterDueForUser(p, user, today));
 }
 
+export type DueWateringPlant = Pick<SchedulePlant, "last_watered_date" | "water_frequency_days" | "snoozed_until"> & { id: string };
+
+export interface DueWateringStore<P extends DueWateringPlant = DueWateringPlant> {
+  getUserById(id: number): Promise<ScheduleUser>;
+  getPlantsByUserId(userId: string): Promise<P[]>;
+}
+
+/**
+ * The user's plants due for watering at `at`, for water-all ({} body) and postpone-all. Also returns the
+ * user and their today, which both callers need next.
+ */
+export async function dueWateringIds(
+  store: DueWateringStore,
+  userId: number,
+  at: Date,
+): Promise<{ ids: string[]; user: ScheduleUser; today: string }> {
+  const user = await store.getUserById(userId);
+  const ids = plantsDueForWatering(await store.getPlantsByUserId(String(userId)), user, at).map((p) => p.id);
+  return { ids, user, today: userToday(user, at) };
+}
+
 /** Plants a care reminder mentions: any kind of care due on the user's date at `now`. */
 export function plantsNeedingCare<P extends SchedulePlant>(plants: P[], user: ScheduleUser, now: Date): P[] {
   const today = userToday(user, now);

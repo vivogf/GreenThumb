@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import type { DeletedAccountPhotos } from "../storage";
-import { logError } from "../logError";
+import { logError, respondServerError } from "../logError";
 
 export interface DeleteAccountDeps {
   deleteAccountCascade(userId: number): Promise<DeletedAccountPhotos>;
@@ -29,8 +29,7 @@ export function createDeleteAccountHandler(deps: DeleteAccountDeps) {
         res.json({ success: true });
       });
     } catch (error) {
-      logError("Account deletion error", error);
-      res.status(500).json({ error: "Internal server error" });
+      respondServerError(res, "Account deletion error", error);
     }
   };
 }

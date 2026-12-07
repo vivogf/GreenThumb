@@ -4,7 +4,7 @@ import { newPhotoLocation } from "../photos/keys";
 import { removePhotoObjects, type PhotoObjectStore } from "../photos/photoChange";
 import type { CareEventRow } from "../journal/eventsRoute";
 import type { TimelinePhotoRow } from "../journal/photosRoute";
-import { logError } from "../logError";
+import { respondServerError } from "../logError";
 import {
   matchExisting,
   parseImportPhoto,
@@ -184,11 +184,6 @@ function count(items: Array<{ status: ImportStatus }>) {
   return { added, present: items.length - added };
 }
 
-function serverError(res: Response, label: string, error: unknown) {
-  logError(label, error);
-  res.status(500).json({ error: "Internal server error" });
-}
-
 export function createImportHandlers(deps: ImportDeps) {
   async function importData(req: Request, res: Response) {
     try {
@@ -202,7 +197,7 @@ export function createImportHandlers(deps: ImportDeps) {
         counts: { plants: count(plants), events: count(plants.flatMap((p) => p.events)) },
       });
     } catch (error) {
-      serverError(res, "Error importing data", error);
+      respondServerError(res, "Error importing data", error);
     }
   }
 
@@ -273,7 +268,7 @@ export function createImportHandlers(deps: ImportDeps) {
       }
       res.status(201).json(result);
     } catch (error) {
-      serverError(res, "Error importing photo", error);
+      respondServerError(res, "Error importing photo", error);
     }
   }
 

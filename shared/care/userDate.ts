@@ -60,13 +60,6 @@ export function addDaysToDateString(date: string, days: number): string {
   return t.toISOString().slice(0, 10);
 }
 
-/** True when the next watering (last watered + frequency) is today or earlier. */
-export function isWaterDue(lastWatered: string, frequencyDays: number, today: string): boolean {
-  const last = typeof lastWatered === "string" ? lastWatered.slice(0, 10) : "";
-  if (!isRealDate(last)) return false;
-  return addDaysToDateString(last, frequencyDays) <= today;
-}
-
 /** YYYY-MM-DD from the Date's local (browser/device) fields. */
 export function localDateString(d: Date): string {
   const y = d.getFullYear();
